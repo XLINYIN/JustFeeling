@@ -156,7 +156,9 @@ class PowderWeighingEnvCfg(DirectRLEnvCfg):
 
     seed: int = 20260829
     decimation = 4
-    episode_length_s = 10.0
+    # Each weighing episode has enough time for several complete
+    # Roll -> Incline -> Shake -> restore macro actions.
+    episode_length_s = 30.0
     # Continuous SAC action:
     # [shake_amplitude, shake_speed, shake_incline, roll_amplitude]
     action_space = 4
