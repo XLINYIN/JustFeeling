@@ -58,3 +58,19 @@ SAC network with distributed gradient averaging. It accepts the same
 `--probe-records`, `--perception-checkpoint`, and `--history-count` arguments.
 Checkpoints include the observation/action schema and reject old incompatible
 observation dimensions during load.
+
+## Full latent training and recovery
+
+`train_4gpu_latent.sh` runs the perception-aware experiment only. Its defaults
+cover all 2,000 endpoint-backed catalog rows in the 15--35 degree range, four
+environments per GPU, a 30-second weighing episode, and `learning_starts=400`.
+Each rank loads four powder rows at a time and rebuilds its Isaac environment
+after every local batch, so geometry parameters such as trimer fraction remain
+matched to the latent history.
+
+The shared checkpoint is `sac_shared.pt`. Each rank also writes
+`sac_shared.rankN.pt`, which contains its replay buffer, optimizer state,
+environment and gradient counters, PyTorch RNG state, and the powder batch
+cursor. `metrics_rankN.jsonl` records losses, replay size, rewards, and global
+steps; `episodes_rankN.jsonl` records success, overshoot, timeout, target mass,
+and retained mass.
