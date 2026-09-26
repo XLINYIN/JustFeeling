@@ -13,9 +13,8 @@ from isaaclab.app import AppLauncher
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "clean_env"))
 from powder_catalog import load_catalog
-from PowderAgentAction import (
+from environment.action_protocol import (
     SHAKE_MAX_DISTANCE_M,
     SHAKE_MAX_DOWNWARD_INCLINE_DEGREES,
     SHAKE_MAX_SPEED_FACTOR,
@@ -96,8 +95,8 @@ def _normal_to_physical(kind: int, value: float) -> float:
 
 def main() -> None:
     import torch
-    from PowderMotionController import MotionKind
-    from PowderWeighingDirectEnv import PowderWeighingDirectEnv, PowderWeighingEnvCfg
+    from environment.motion_controller import MotionKind
+    from environment.powder_env import PowderSpoonEnv, PowderSpoonEnvCfg
     from endpoint_protocol import EndpointProbe, ProbeHistory
     policy_agent = None
     if args.context_checkpoint is not None and args.policy_checkpoint is not None:
@@ -150,7 +149,7 @@ def main() -> None:
                 # Candidate rows differ in trimer fraction and material
                 # parameters. Construct one vector environment per batch so
                 # four powder candidates advance in the same PhysX step.
-                cfg = PowderWeighingEnvCfg()
+                cfg = PowderSpoonEnvCfg()
                 cfg.scene.num_envs = len(batch_rows)
                 cfg.auto_prepare_resets = True
                 cfg.enable_ground_plane = False
@@ -159,7 +158,7 @@ def main() -> None:
                 cfg.powder_parameter_overrides_by_env = tuple(
                     row.to_env_overrides() for row in batch_rows
                 )
-                env = PowderWeighingDirectEnv(cfg)
+                env = PowderSpoonEnv(cfg)
                 probes_by_env = [[] for _ in batch_rows]
                 histories = [ProbeHistory() for _ in batch_rows]
                 try:

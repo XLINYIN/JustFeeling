@@ -12,3 +12,8 @@ data/**/*.jsonl
 data/**/endpoint_probes*
 data/**/powder_manifest*
 *.tmp
+
+# The completed perception inference checkpoint is a deliberate repository
+# asset; experiment checkpoints elsewhere remain ignored.
+!perception/checkpoints/
+!perception/checkpoints/*.pt

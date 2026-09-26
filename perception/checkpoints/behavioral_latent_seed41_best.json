@@ -1,0 +1,13 @@
+{
+  "model": "BehavioralLatent",
+  "latent_dim": 8,
+  "feature_dim": 5,
+  "max_history": 9,
+  "seed": 41,
+  "best_step": 9000,
+  "source_server": "/data/260010243/New_True_Powder_Weighting/perception_history_lab/behavioral_latent_h100/seed41/best.pt",
+  "checkpoint_sha256": "095c8a381374be58a0cda4c5de542d3d077876130b32fb9d90b68ebeeeb099b",
+  "training_data": "20,000 endpoint probes from 2,000 powders; powder-group split",
+  "training_history": "random unordered contexts; 3 held-out target actions; 4 latent samples per batch",
+  "deployment": "FrozenPerceptionEncoder"
+}

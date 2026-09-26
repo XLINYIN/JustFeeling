@@ -9,8 +9,12 @@ import random
 import numpy as np
 import torch
 
-import experiment as ex
-from models import ActionOnly, SetLatent, RidgeLatent, GroupedResidualSet
+try:
+    from . import experiment as ex
+    from .models import ActionOnly, SetLatent, RidgeLatent, GroupedResidualSet
+except ImportError:
+    import experiment as ex
+    from models import ActionOnly, SetLatent, RidgeLatent, GroupedResidualSet
 
 
 def pack_control(data, before, mode, seed=20260926, max_k=4):

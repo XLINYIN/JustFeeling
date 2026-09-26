@@ -19,7 +19,10 @@ import numpy as np
 import torch
 from torch import nn
 
-from models import ActionOnly, SetLatent, RidgeLatent, GroupedResidualSet
+try:
+    from .models import ActionOnly, SetLatent, RidgeLatent, GroupedResidualSet
+except ImportError:
+    from models import ActionOnly, SetLatent, RidgeLatent, GroupedResidualSet
 
 
 def stratified(rows, fraction, seed):

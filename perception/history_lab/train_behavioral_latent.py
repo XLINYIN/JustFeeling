@@ -12,8 +12,12 @@ import numpy as np
 import torch
 from torch import nn
 
-from behavioral_latent import BehavioralLatent, gaussian_logit_nll, kl_standard_normal
-import experiment as ex
+try:  # package invocation: python -m perception.history_lab.train_behavioral_latent
+    from ..behavioral_latent import BehavioralLatent, gaussian_logit_nll, kl_standard_normal
+    from . import experiment as ex
+except ImportError:  # direct invocation from this directory
+    from behavioral_latent import BehavioralLatent, gaussian_logit_nll, kl_standard_normal
+    import experiment as ex
 
 
 def make_batch(data: np.ndarray, batch_size: int, targets_per_context: int,

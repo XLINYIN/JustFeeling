@@ -14,11 +14,11 @@ from pathlib import Path
 import numpy as np
 
 
-ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "perception_history_lab" / "data"
+ROOT = Path(__file__).resolve().parents[2]
+DATA = ROOT / "data" / "260010243"
 ENDPOINT = DATA / "endpoint_probes.jsonl"
 MANIFEST = ROOT / "data" / "260010243" / "powder_manifest.jsonl"
-OUT = ROOT / "perception_history_lab" / "audit_endpoint_identifiability.json"
+OUT = ROOT / "perception" / "history_lab" / "audit_endpoint_identifiability.json"
 
 
 def corr(x: np.ndarray, y: np.ndarray) -> float:

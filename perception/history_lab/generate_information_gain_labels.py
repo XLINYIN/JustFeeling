@@ -9,8 +9,12 @@ import random
 import numpy as np
 import torch
 
-from behavioral_latent import BehavioralLatent
-import experiment as ex
+try:
+    from ..behavioral_latent import BehavioralLatent
+    from . import experiment as ex
+except ImportError:
+    from behavioral_latent import BehavioralLatent
+    import experiment as ex
 
 
 def candidate_actions(device):

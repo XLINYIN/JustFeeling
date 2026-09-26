@@ -27,15 +27,15 @@ from isaaclab.sim import SimulationCfg
 from isaaclab.utils.configclass import configclass
 from isaaclab_physx.physics import PhysxCfg, PhysxManager
 
-from PowderAgentAction import decode_powder_action
-from PowderMotionController import (
+from .action_protocol import decode_powder_action
+from .motion_controller import (
     MotionCommand,
     MotionKind,
     RuckigMotionController,
 )
-from PowderParticles import create_powder_particles
-from RigidPowderContactModel import RigidPowderContactModel
-from RigidPowderParticles import (
+from .powder_particles import create_powder_particles
+from .rigid_powder_contact import RigidPowderContactModel
+from .rigid_powder_particles import (
     RigidPowderCloud,
     create_rigid_powder,
     make_spoon_block_grain_poses,
@@ -180,7 +180,9 @@ class PowderWeighingEnvCfg(DirectRLEnvCfg):
         replicate_physics=False,
     )
 
-    usd_path: str = str(Path(__file__).resolve().parent / "727demo.usd")
+    # The public environment package keeps the USD files under assets/.
+    # A caller may still override this path for an experiment-specific scene.
+    usd_path: str = str(Path(__file__).resolve().parent / "assets" / "727demo.usd")
     source_spoon_path: str = "/World/SimSpoon"
     spoon_path: str = "/World/envs/env_0/SimSpoon"
     powder_root_path: str = "/World/envs/env_0/Powder"
@@ -3520,3 +3522,4 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
 
 # Preserve the original import contract used by the runner and trainer.
 PowderWeighingDirectEnv = ParallelPowderWeighingDirectEnv
+

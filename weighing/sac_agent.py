@@ -196,6 +196,7 @@ class PowderSACAgent:
         destination = Path(path)
         destination.parent.mkdir(parents=True, exist_ok=True)
         payload = {
+            "format_version": 2,
             "config": asdict(self.config),
             "actor": self.actor.state_dict(),
             "critic": self.critic.state_dict(),
@@ -213,6 +214,15 @@ class PowderSACAgent:
 
     def load(self, path: str | Path, load_replay: bool = True) -> None:
         payload = torch.load(path, map_location=self.device, weights_only=False)
+        saved_config = payload.get("config", {})
+        saved_observation_dim = int(saved_config.get("observation_dim", -1))
+        saved_action_dim = int(saved_config.get("action_dim", -1))
+        if saved_observation_dim != self.config.observation_dim or saved_action_dim != self.config.action_dim:
+            raise ValueError(
+                "checkpoint observation/action schema does not match this agent: "
+                f"saved=({saved_observation_dim}, {saved_action_dim}), "
+                f"current=({self.config.observation_dim}, {self.config.action_dim})"
+            )
         self.actor.load_state_dict(payload["actor"])
         self.critic.load_state_dict(payload["critic"])
         self.target_critic.load_state_dict(payload["target_critic"])

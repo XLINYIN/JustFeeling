@@ -29,6 +29,68 @@ class DecodedPowderAction:
     roll_amplitude_degrees: float
 
 
+# Endpoint probe protocol.  A probe is deliberately smaller than the
+# weighing action: Roll is a preparation operation and is not selected by the
+# perception policy.  Incline speed is fixed, while Shake speed is learned.
+PROBE_MIN_SHAKE_DISTANCE_M = 0.002
+PROBE_MAX_SHAKE_DISTANCE_M = 0.015
+PROBE_MIN_SHAKE_SPEED_FACTOR = 0.10
+PROBE_MAX_SHAKE_SPEED_FACTOR = 0.25
+PROBE_MAX_INCLINE_DEGREES = 30.0
+PROBE_INCLINE_SPEED_FACTOR = 0.15
+
+
+@dataclass(frozen=True)
+class ProbeAction:
+    """One physical endpoint probe selected by the perception stage."""
+
+    kind: str
+    amplitude: float
+    speed_factor: float
+
+    def __post_init__(self) -> None:
+        kind = str(self.kind).lower()
+        if kind not in {"incline", "shake"}:
+            raise ValueError("probe kind must be 'incline' or 'shake'")
+        if not np.isfinite(float(self.amplitude)):
+            raise ValueError("probe amplitude must be finite")
+        if float(self.amplitude) < 0.0:
+            raise ValueError("probe amplitude must be non-negative")
+        if not np.isfinite(float(self.speed_factor)) or float(self.speed_factor) <= 0.0:
+            raise ValueError("probe speed_factor must be positive and finite")
+
+
+def decode_probe_action(action: Sequence[float] | np.ndarray) -> ProbeAction:
+    """Decode a normalized ``[kind, amplitude, speed]`` probe vector.
+
+    ``kind`` is represented by a binary value (0 = Incline, 1 = Shake).
+    Incline uses normalized amplitude in ``[0, 1]`` and fixed speed 0.15.
+    Shake uses normalized amplitude and speed in ``[0, 1]``.
+    """
+
+    values = np.asarray(action, dtype=np.float64).reshape(-1)
+    if values.shape != (3,) or not np.all(np.isfinite(values)):
+        raise ValueError("probe action must contain three finite values")
+    if np.any(values < 0.0) or np.any(values > 1.0):
+        raise ValueError("probe action values must be in [0, 1]")
+    kind = "shake" if values[0] >= 0.5 else "incline"
+    if kind == "incline":
+        amplitude = float(values[1] * PROBE_MAX_INCLINE_DEGREES)
+        speed = PROBE_INCLINE_SPEED_FACTOR
+    else:
+        amplitude = float(
+            PROBE_MIN_SHAKE_DISTANCE_M
+            + values[1]
+            * (PROBE_MAX_SHAKE_DISTANCE_M - PROBE_MIN_SHAKE_DISTANCE_M)
+        )
+        speed = float(
+            PROBE_MIN_SHAKE_SPEED_FACTOR
+            + values[2]
+            * (PROBE_MAX_SHAKE_SPEED_FACTOR - PROBE_MIN_SHAKE_SPEED_FACTOR)
+        )
+    return ProbeAction(kind=kind, amplitude=amplitude, speed_factor=speed)
+
+
 def decode_powder_action(
     action: Sequence[float] | np.ndarray,
 ) -> DecodedPowderAction:
