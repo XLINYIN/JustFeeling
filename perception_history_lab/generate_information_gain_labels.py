@@ -44,7 +44,9 @@ def uncertainty_surface(model, context, mask, actions):
     tm = torch.as_tensor(mask, device=actions.device).unsqueeze(0)
     mu, logvar = model.encode(tc, tm)
     z = model.sample(mu, logvar, 32)
-    mean, logstd = model.response_params(z, actions.unsqueeze(0).expand(32, -1, -1))
+    # Keep a singleton batch dimension: response_params expands this to
+    # [z_samples, batch=1, candidates, 4].
+    mean, logstd = model.response_params(z, actions.unsqueeze(0))
     ratio = torch.sigmoid(mean)
     # Epistemic plus aleatoric variance in the bounded ratio space.
     total = ratio.var(0, unbiased=False) + (logstd.exp() * ratio * (1 - ratio)).square().mean(0)
