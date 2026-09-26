@@ -1,0 +1,188 @@
+{
+  "labels": 1000,
+  "context_size_counts": {
+    "1": 223,
+    "3": 264,
+    "5": 247,
+    "7": 266
+  },
+  "action_kind_counts": {
+    "incline": 975,
+    "shake": 25
+  },
+  "top_actions": [
+    {
+      "action": [
+        "incline",
+        0.875,
+        0.333
+      ],
+      "count": 504
+    },
+    {
+      "action": [
+        "incline",
+        1.0,
+        0.333
+      ],
+      "count": 271
+    },
+    {
+      "action": [
+        "incline",
+        0.375,
+        0.333
+      ],
+      "count": 49
+    },
+    {
+      "action": [
+        "incline",
+        0.625,
+        0.333
+      ],
+      "count": 45
+    },
+    {
+      "action": [
+        "incline",
+        0.25,
+        0.333
+      ],
+      "count": 42
+    },
+    {
+      "action": [
+        "incline",
+        0.5,
+        0.333
+      ],
+      "count": 32
+    },
+    {
+      "action": [
+        "incline",
+        0.75,
+        0.333
+      ],
+      "count": 26
+    },
+    {
+      "action": [
+        "shake",
+        0.0,
+        0.667
+      ],
+      "count": 5
+    },
+    {
+      "action": [
+        "incline",
+        0.0,
+        0.333
+      ],
+      "count": 5
+    },
+    {
+      "action": [
+        "shake",
+        0.0,
+        0.333
+      ],
+      "count": 4
+    },
+    {
+      "action": [
+        "shake",
+        0.0,
+        1.0
+      ],
+      "count": 4
+    },
+    {
+      "action": [
+        "shake",
+        0.571,
+        0.0
+      ],
+      "count": 3
+    },
+    {
+      "action": [
+        "shake",
+        1.0,
+        0.333
+      ],
+      "count": 2
+    },
+    {
+      "action": [
+        "shake",
+        0.857,
+        1.0
+      ],
+      "count": 2
+    },
+    {
+      "action": [
+        "shake",
+        0.857,
+        0.333
+      ],
+      "count": 1
+    },
+    {
+      "action": [
+        "shake",
+        0.714,
+        0.0
+      ],
+      "count": 1
+    },
+    {
+      "action": [
+        "shake",
+        0.143,
+        0.0
+      ],
+      "count": 1
+    },
+    {
+      "action": [
+        "incline",
+        0.125,
+        0.333
+      ],
+      "count": 1
+    },
+    {
+      "action": [
+        "shake",
+        1.0,
+        0.667
+      ],
+      "count": 1
+    },
+    {
+      "action": [
+        "shake",
+        0.857,
+        0.0
+      ],
+      "count": 1
+    }
+  ],
+  "score_with_probe_cost": {
+    "mean": -0.008949157963693161,
+    "min": -0.009987238663379685,
+    "max": -0.005117249136455939
+  },
+  "raw_uncertainty_reduction_estimate": {
+    "mean": 0.0010508420363066762,
+    "min": 1.2761336620314978e-05,
+    "max": 0.004882750863544061
+  },
+  "probe_cost": 0.01,
+  "checkpoint": "seed41/best.pt",
+  "note": "Model-based pseudo-labels; require simulator validation before active-policy training."
+}
