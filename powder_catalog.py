@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Iterable
+import random
 
 
 @dataclass(frozen=True)
@@ -178,6 +179,41 @@ def load_catalog(
     if not result:
         raise ValueError("No powder rows match the requested preset and AoR range")
     return result
+
+
+def stratified_select_catalog(
+    catalog: list[PowderParams],
+    count: int,
+    *,
+    min_aor_deg: float = 15.0,
+    max_aor_deg: float = 35.0,
+    seed: int = 20260922,
+) -> list[PowderParams]:
+    """Select representative rows across four equal AoR bins."""
+    if count <= 0:
+        raise ValueError("count must be positive")
+    if not catalog:
+        raise ValueError("catalog must not be empty")
+    if count >= len(catalog):
+        return list(catalog)
+    edges = [min_aor_deg + (max_aor_deg - min_aor_deg) * i / 4.0 for i in range(5)]
+    bins: list[list[PowderParams]] = [[] for _ in range(4)]
+    for row in catalog:
+        index = min(3, max(0, int((row.angle_deg - min_aor_deg) / (max_aor_deg - min_aor_deg) * 4.0)))
+        if edges[index] <= row.angle_deg <= edges[index + 1]:
+            bins[index].append(row)
+    rng = random.Random(seed)
+    for group in bins:
+        rng.shuffle(group)
+    quotas = [count // 4] * 4
+    for index in range(count % 4):
+        quotas[index] += 1
+    selected: list[PowderParams] = []
+    for round_index in range(max(quotas)):
+        for bin_index, quota in enumerate(quotas):
+            if round_index < quota:
+                selected.append(bins[bin_index][round_index % len(bins[bin_index])])
+    return selected[:count]
 
 
 def write_manifest(catalog: list[PowderParams], output: str | Path) -> None:

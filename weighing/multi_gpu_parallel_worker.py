@@ -21,7 +21,7 @@ from isaaclab.app import AppLauncher
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "weighing"))
-from powder_catalog import load_catalog
+from powder_catalog import load_catalog, stratified_select_catalog
 from perception_adapter import EpisodeLatentProvider, zero_latents
 from ratio_observation import RatioObservationBuilder, ratio_observation_dim
 from sac_agent import PowderSACAgent, SACConfig
@@ -33,8 +33,9 @@ parser.add_argument("--world-size", type=int, default=4)
 parser.add_argument("--num-envs", type=int, default=4)
 parser.add_argument("--catalog", type=Path, default=ROOT / "aor_training_d0p6mm_15_35deg.xlsx")
 parser.add_argument("--min-aor", type=float, default=15.0)
-parser.add_argument("--max-aor", type=float, default=20.0)
-parser.add_argument("--powder-count", type=int, default=8)
+parser.add_argument("--max-aor", type=float, default=35.0)
+parser.add_argument("--powder-count", type=int, default=16,
+                    help="representative rows across the AoR range")
 parser.add_argument("--duration-hours", type=float, default=48.0)
 parser.add_argument("--checkpoint", type=Path, default=Path("data/260010243/4gpu_parallel_shake15_ls400/checkpoints/sac_shared.pt"))
 parser.add_argument("--log-dir", type=Path, default=Path("data/260010243/4gpu_parallel_shake15_ls400/logs"))
@@ -155,7 +156,10 @@ def main() -> None:
     )
 
     catalog = load_catalog(args.catalog, min_aor_deg=args.min_aor, max_aor_deg=args.max_aor)
-    catalog = catalog[:args.powder_count]
+    catalog = stratified_select_catalog(
+        catalog, args.powder_count, min_aor_deg=args.min_aor,
+        max_aor_deg=args.max_aor, seed=args.seed,
+    )
     if not catalog:
         raise ValueError("the selected AoR range contains no powder rows")
     shard = catalog[args.rank :: args.world_size]
