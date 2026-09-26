@@ -155,17 +155,6 @@ def main() -> None:
         flush=True,
     )
 
-    catalog = load_catalog(args.catalog, min_aor_deg=args.min_aor, max_aor_deg=args.max_aor)
-    catalog = stratified_select_catalog(
-        catalog, args.powder_count, min_aor_deg=args.min_aor,
-        max_aor_deg=args.max_aor, seed=args.seed,
-    )
-    if not catalog:
-        raise ValueError("the selected AoR range contains no powder rows")
-    shard = catalog[args.rank :: args.world_size]
-    if not shard:
-        shard = [catalog[args.rank % len(catalog)]]
-    rows = [shard[i % len(shard)] for i in range(args.num_envs)]
     if args.no_perception:
         provider = None
     else:
@@ -175,6 +164,19 @@ def main() -> None:
             args.probe_records, args.perception_checkpoint,
             history_count=args.history_count, device="cpu"
         )
+    catalog = load_catalog(args.catalog, min_aor_deg=args.min_aor, max_aor_deg=args.max_aor)
+    if provider is not None:
+        catalog = [row for row in catalog if row.candidate_key in provider.records]
+        if not catalog:
+            raise ValueError("the selected AoR range has no endpoint-backed powder rows")
+    catalog = stratified_select_catalog(
+        catalog, args.powder_count, min_aor_deg=args.min_aor,
+        max_aor_deg=args.max_aor, seed=args.seed,
+    )
+    shard = catalog[args.rank :: args.world_size]
+    if not shard:
+        shard = [catalog[args.rank % len(catalog)]]
+    rows = [shard[i % len(shard)] for i in range(args.num_envs)]
 
     cfg = PowderWeighingEnvCfg()
     cfg.scene.num_envs = args.num_envs
