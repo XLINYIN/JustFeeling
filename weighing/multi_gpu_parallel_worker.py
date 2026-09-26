@@ -169,6 +169,7 @@ def main() -> None:
         catalog = [row for row in catalog if row.candidate_key in provider.records]
         if not catalog:
             raise ValueError("the selected AoR range has no endpoint-backed powder rows")
+    endpoint_backed_catalog_rows = len(catalog)
     catalog = stratified_select_catalog(
         catalog, args.powder_count, min_aor_deg=args.min_aor,
         max_aor_deg=args.max_aor, seed=args.seed,
@@ -177,6 +178,14 @@ def main() -> None:
     if not shard:
         shard = [catalog[args.rank % len(catalog)]]
     rows = [shard[i % len(shard)] for i in range(args.num_envs)]
+    print(json.dumps({
+        "event": "catalog_selection",
+        "rank": args.rank,
+        "endpoint_backed_catalog_rows": endpoint_backed_catalog_rows,
+        "selected_rows": len(catalog),
+        "worker_aor_deg": [round(row.angle_deg, 6) for row in rows],
+        "worker_powder_ids": [row.candidate_key for row in rows],
+    }), flush=True)
 
     cfg = PowderWeighingEnvCfg()
     cfg.scene.num_envs = args.num_envs
