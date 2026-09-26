@@ -207,7 +207,10 @@ class PowderSACAgent:
             "alpha_optimizer": self.alpha_optimizer.state_dict(),
             "environment_steps": self.environment_steps,
             "gradient_steps": self.gradient_steps,
+            "torch_rng_state": torch.get_rng_state(),
         }
+        if torch.cuda.is_available():
+            payload["cuda_rng_state_all"] = torch.cuda.get_rng_state_all()
         if include_replay:
             payload["replay"] = self.replay.state_dict()
         torch.save(payload, destination)
@@ -233,5 +236,9 @@ class PowderSACAgent:
         self.alpha_optimizer.load_state_dict(payload["alpha_optimizer"])
         self.environment_steps = int(payload["environment_steps"])
         self.gradient_steps = int(payload["gradient_steps"])
+        if "torch_rng_state" in payload:
+            torch.set_rng_state(payload["torch_rng_state"].cpu())
+        if torch.cuda.is_available() and "cuda_rng_state_all" in payload:
+            torch.cuda.set_rng_state_all(payload["cuda_rng_state_all"])
         if load_replay and "replay" in payload:
             self.replay.load_state_dict(payload["replay"])

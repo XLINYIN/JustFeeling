@@ -34,8 +34,10 @@ parser.add_argument("--num-envs", type=int, default=4)
 parser.add_argument("--catalog", type=Path, default=ROOT / "aor_training_d0p6mm_15_35deg.xlsx")
 parser.add_argument("--min-aor", type=float, default=15.0)
 parser.add_argument("--max-aor", type=float, default=35.0)
-parser.add_argument("--powder-count", type=int, default=16,
-                    help="representative rows across the AoR range")
+parser.add_argument("--powder-count", type=int, default=2000,
+                    help="number of endpoint-backed catalog rows to cycle through")
+parser.add_argument("--powder-batch-size", type=int, default=4,
+                    help="new powder rows loaded per environment batch")
 parser.add_argument("--duration-hours", type=float, default=48.0)
 parser.add_argument("--checkpoint", type=Path, default=Path("data/260010243/4gpu_parallel_shake15_ls400/checkpoints/sac_shared.pt"))
 parser.add_argument("--log-dir", type=Path, default=Path("data/260010243/4gpu_parallel_shake15_ls400/logs"))
@@ -47,6 +49,8 @@ parser.add_argument("--no-perception", action="store_true",
                     help="explicit no-latent ablation")
 parser.add_argument("--latent-dim", type=int, default=8)
 parser.add_argument("--checkpoint-minutes", type=float, default=10.0)
+parser.add_argument("--metrics-interval", type=int, default=100,
+                    help="gradient updates between metrics records")
 parser.add_argument("--learning-starts", type=int, default=400)
 parser.add_argument("--batch-size", type=int, default=256)
 parser.add_argument("--seed", type=int, default=20260922)
@@ -59,6 +63,13 @@ simulation_app = app_launcher.app
 def _broadcast_module(module, dist) -> None:
     for value in module.state_dict().values():
         dist.broadcast(value, src=0)
+
+
+def _broadcast_optimizer(optimizer, dist, rank: int) -> None:
+    payload = [optimizer.state_dict() if rank == 0 else None]
+    dist.broadcast_object_list(payload, src=0)
+    if rank != 0:
+        optimizer.load_state_dict(payload[0])
 
 
 def _average_gradients(module, dist, world_size: int) -> None:
@@ -174,25 +185,33 @@ def main() -> None:
         catalog, args.powder_count, min_aor_deg=args.min_aor,
         max_aor_deg=args.max_aor, seed=args.seed,
     )
+    if args.powder_batch_size != args.num_envs:
+        raise ValueError("--powder-batch-size must equal --num-envs")
     shard = catalog[args.rank :: args.world_size]
-    if not shard:
-        shard = [catalog[args.rank % len(catalog)]]
-    rows = [shard[i % len(shard)] for i in range(args.num_envs)]
+    if len(shard) < args.num_envs:
+        raise ValueError("each rank needs at least --num-envs endpoint-backed rows")
+    args.log_dir.mkdir(parents=True, exist_ok=True)
+    progress_path = args.log_dir / f"progress_rank{args.rank}.json"
+    powder_batch_cursor = 0
+    if progress_path.exists():
+        try:
+            powder_batch_cursor = int(json.loads(progress_path.read_text(encoding="utf-8"))["powder_batch_cursor"])
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+            powder_batch_cursor = 0
+    powder_batch_cursor %= len(shard)
+    if powder_batch_cursor % args.num_envs:
+        powder_batch_cursor -= powder_batch_cursor % args.num_envs
+    rows = shard[:args.num_envs]
     print(json.dumps({
         "event": "catalog_selection",
         "rank": args.rank,
         "endpoint_backed_catalog_rows": endpoint_backed_catalog_rows,
         "selected_rows": len(catalog),
+        "rank_rows": len(shard),
         "worker_aor_deg": [round(row.angle_deg, 6) for row in rows],
         "worker_powder_ids": [row.candidate_key for row in rows],
     }), flush=True)
 
-    cfg = PowderWeighingEnvCfg()
-    cfg.scene.num_envs = args.num_envs
-    cfg.enable_ground_plane = False
-    cfg.auto_prepare_resets = True
-    cfg.powder_parameter_overrides_by_env = tuple(row.to_env_overrides() for row in rows)
-    env = PowderWeighingDirectEnv(cfg)
     observation_dim = 7 if provider is None else ratio_observation_dim(args.latent_dim, True, True)
     agent = PowderSACAgent(
         SACConfig(
@@ -207,7 +226,12 @@ def main() -> None:
     )
     args.checkpoint.parent.mkdir(parents=True, exist_ok=True)
     args.log_dir.mkdir(parents=True, exist_ok=True)
-    if args.checkpoint.exists():
+    rank_checkpoint = args.checkpoint.with_name(
+        f"{args.checkpoint.stem}.rank{args.rank}{args.checkpoint.suffix}"
+    )
+    if rank_checkpoint.exists():
+        agent.load(rank_checkpoint, load_replay=True)
+    elif args.checkpoint.exists():
         agent.load(args.checkpoint, load_replay=False)
 
     _broadcast_module(agent.scaler, dist)
@@ -215,6 +239,9 @@ def main() -> None:
     _broadcast_module(agent.critic, dist)
     _broadcast_module(agent.target_critic, dist)
     dist.broadcast(agent.log_alpha.data, src=0)
+    _broadcast_optimizer(agent.actor_optimizer, dist, args.rank)
+    _broadcast_optimizer(agent.critic_optimizer, dist, args.rank)
+    _broadcast_optimizer(agent.alpha_optimizer, dist, args.rank)
     dist.barrier()
 
     stop_requested = False
@@ -226,28 +253,39 @@ def main() -> None:
     signal.signal(signal.SIGINT, _stop)
     signal.signal(signal.SIGTERM, _stop)
 
-    if provider is None:
-        latent_mu, latent_logvar, history_counts = zero_latents(args.num_envs, 0)
-    else:
-        latent_mu, latent_logvar, history_counts = provider.batch(
-            [row.candidate_key for row in rows]
-        )
-    raw, _ = env.reset()
-    legacy = raw["policy"].detach().cpu().numpy()
-    if provider is None:
-        builders = [RatioObservationBuilder(float(legacy[i, 0]), 0, False, False)
-                    for i in range(args.num_envs)]
-    else:
-        builders = [RatioObservationBuilder(float(legacy[i, 0]), args.latent_dim, True, True,
-                                             history_count=int(history_counts[i]))
-                    for i in range(args.num_envs)]
-    observations = np.stack([
-        builders[i](legacy[i], latent_mu[i], latent_logvar[i], int(history_counts[i]))
-        if provider is not None else builders[i](legacy[i], latent_mu[i])
-        for i in range(args.num_envs)
-    ])
+    def build_batch(batch_rows):
+        cfg = PowderWeighingEnvCfg()
+        cfg.scene.num_envs = args.num_envs
+        cfg.enable_ground_plane = False
+        cfg.auto_prepare_resets = True
+        cfg.powder_parameter_overrides_by_env = tuple(row.to_env_overrides() for row in batch_rows)
+        batch_env = PowderWeighingDirectEnv(cfg)
+        if provider is None:
+            batch_mu, batch_logvar, batch_counts = zero_latents(args.num_envs, 0)
+        else:
+            batch_mu, batch_logvar, batch_counts = provider.batch(
+                [row.candidate_key for row in batch_rows]
+            )
+        raw, _ = batch_env.reset()
+        batch_legacy = raw["policy"].detach().cpu().numpy()
+        if provider is None:
+            batch_builders = [RatioObservationBuilder(float(batch_legacy[i, 0]), 0, False, False)
+                              for i in range(args.num_envs)]
+        else:
+            batch_builders = [RatioObservationBuilder(
+                float(batch_legacy[i, 0]), args.latent_dim, True, True,
+                history_count=int(batch_counts[i])) for i in range(args.num_envs)]
+        batch_observations = np.stack([
+            batch_builders[i](batch_legacy[i], batch_mu[i], batch_logvar[i], int(batch_counts[i]))
+            if provider is not None else batch_builders[i](batch_legacy[i], batch_mu[i])
+            for i in range(args.num_envs)
+        ])
+        return batch_env, batch_mu, batch_logvar, batch_counts, batch_builders, batch_observations
+
+    env, latent_mu, latent_logvar, history_counts, builders, observations = build_batch(rows)
 
     log_path = args.log_dir / f"episodes_rank{args.rank}.jsonl"
+    metrics_path = args.log_dir / f"metrics_rank{args.rank}.jsonl"
     # Use one wall-clock deadline for all ranks so one process cannot leave the
     # next collective while another rank is still stepping its environment.
     start_clock = torch.zeros(1, dtype=torch.float64, device=device)
@@ -256,7 +294,13 @@ def main() -> None:
     dist.broadcast(start_clock, src=0)
     deadline = float(start_clock.item()) + max(0.01, args.duration_hours * 3600.0)
     next_checkpoint = time.monotonic() + max(1.0, args.checkpoint_minutes * 60.0)
-    with log_path.open("a", encoding="utf-8") as log:
+    batch_finished = np.zeros(args.num_envs, dtype=bool)
+    last_metrics_step = agent.gradient_steps
+    reward_window: list[float] = []
+    success_window = 0
+    overshoot_window = 0
+    timeout_window = 0
+    with log_path.open("a", encoding="utf-8") as log, metrics_path.open("a", encoding="utf-8") as metrics_log:
         try:
             while True:
                 stop_flag = torch.tensor(int(stop_requested), device=device)
@@ -273,18 +317,6 @@ def main() -> None:
                 next_raw, rewards, terminated, truncated, extras = env.step(action_tensor)
                 next_legacy = next_raw["policy"].detach().cpu().numpy()
                 done = (terminated | truncated).detach().cpu().numpy().astype(bool)
-                next_observations = np.stack([
-                    builders[i](next_legacy[i], latent_mu[i], latent_logvar[i], int(history_counts[i]))
-                    if provider is not None else builders[i](next_legacy[i], latent_mu[i])
-                    for i in range(args.num_envs)
-                ])
-                agent.replay.add_batch(observations, actions, rewards.detach().cpu().numpy(), next_observations, done)
-                agent.environment_steps += args.num_envs
-
-                ready_flag = torch.tensor(int(agent.ready_to_update()), device=device)
-                dist.all_reduce(ready_flag, op=dist.ReduceOp.MIN)
-                if bool(ready_flag.item()):
-                    _distributed_update(agent, dist, args.world_size)
 
                 outcome = extras.get("task_outcome")
                 if outcome is not None:
@@ -305,6 +337,10 @@ def main() -> None:
                             "global_environment_steps": agent.environment_steps * args.world_size,
                             "gradient_steps": agent.gradient_steps,
                         }
+                        success_window += int(record["success"])
+                        overshoot_window += int(record["overshoot"])
+                        timeout_window += int(record["timeout"])
+                        batch_finished[env_id] = True
                         log.write(json.dumps(record) + "\n")
                         log.flush()
 
@@ -316,14 +352,76 @@ def main() -> None:
                             float(next_legacy[i, 0]), args.latent_dim, True, True,
                             history_count=int(history_counts[i])
                         )
+                # A reset changes the initial-mass denominator. Rebuild the
+                # observation after replacing the builder so the first action
+                # of the new episode uses the new mass reference.
+                next_observations = np.stack([
+                    builders[i](next_legacy[i], latent_mu[i], latent_logvar[i], int(history_counts[i]))
+                    if provider is not None else builders[i](next_legacy[i], latent_mu[i])
+                    for i in range(args.num_envs)
+                ])
+                agent.replay.add_batch(observations, actions, rewards.detach().cpu().numpy(), next_observations, done)
+                agent.environment_steps += args.num_envs
+                reward_window.extend(float(value) for value in rewards.detach().cpu().numpy())
+
+                ready_flag = torch.tensor(int(agent.ready_to_update()), device=device)
+                dist.all_reduce(ready_flag, op=dist.ReduceOp.MIN)
+                if bool(ready_flag.item()):
+                    update_metrics = _distributed_update(agent, dist, args.world_size)
+                    if agent.gradient_steps - last_metrics_step >= args.metrics_interval:
+                        metrics_log.write(json.dumps({
+                            "event": "training_metrics",
+                            "rank": args.rank,
+                            "local_environment_steps": agent.environment_steps,
+                            "global_environment_steps": agent.environment_steps * args.world_size,
+                            "gradient_steps": agent.gradient_steps,
+                            "replay_size": len(agent.replay),
+                            "mean_reward_window": float(np.mean(reward_window[-100:])) if reward_window else 0.0,
+                            **update_metrics,
+                        }) + "\n")
+                        metrics_log.flush()
+                        last_metrics_step = agent.gradient_steps
                 observations = next_observations
 
-                if args.rank == 0 and time.monotonic() >= next_checkpoint:
+                if bool(np.all(batch_finished)):
+                    if args.rank == 0:
+                        agent.save(args.checkpoint, include_replay=False)
+                    agent.save(rank_checkpoint, include_replay=True)
+                    progress_path.write_text(json.dumps({"powder_batch_cursor": powder_batch_cursor}), encoding="utf-8")
+                    env.close()
+                    powder_batch_cursor += args.num_envs
+                    if powder_batch_cursor >= len(shard):
+                        powder_batch_cursor = 0
+                    progress_path.write_text(json.dumps({"powder_batch_cursor": powder_batch_cursor}), encoding="utf-8")
+                    rows = shard[powder_batch_cursor:powder_batch_cursor + args.num_envs]
+                    env, latent_mu, latent_logvar, history_counts, builders, observations = build_batch(rows)
+                    batch_finished.fill(False)
+                    metrics_log.write(json.dumps({
+                        "event": "powder_batch_loaded",
+                        "rank": args.rank,
+                        "powder_batch_cursor": powder_batch_cursor,
+                        "powder_ids": [row.candidate_key for row in rows],
+                        "aor_deg": [row.angle_deg for row in rows],
+                        "local_environment_steps": agent.environment_steps,
+                        "global_environment_steps": agent.environment_steps * args.world_size,
+                        "success_count": success_window,
+                        "overshoot_count": overshoot_window,
+                        "timeout_count": timeout_window,
+                    }) + "\n")
+                    metrics_log.flush()
+                    success_window = overshoot_window = timeout_window = 0
+
+                checkpoint_due = time.monotonic() >= next_checkpoint
+                if checkpoint_due and args.rank == 0:
                     agent.save(args.checkpoint, include_replay=False)
+                if checkpoint_due:
+                    agent.save(rank_checkpoint, include_replay=True)
+                    progress_path.write_text(json.dumps({"powder_batch_cursor": powder_batch_cursor}), encoding="utf-8")
                     next_checkpoint = time.monotonic() + max(1.0, args.checkpoint_minutes * 60.0)
         finally:
             if args.rank == 0:
                 agent.save(args.checkpoint, include_replay=False)
+            agent.save(rank_checkpoint, include_replay=True)
             print(json.dumps({
                 "rank": args.rank,
                 "world_size": args.world_size,
