@@ -239,6 +239,14 @@ class PowderSACAgent:
         if "torch_rng_state" in payload:
             torch.set_rng_state(payload["torch_rng_state"].cpu())
         if torch.cuda.is_available() and "cuda_rng_state_all" in payload:
-            torch.cuda.set_rng_state_all(payload["cuda_rng_state_all"])
+            # ``torch.load(..., map_location=self.device)`` places saved CUDA
+            # RNG tensors on the current GPU, while set_rng_state_all expects
+            # CPU ByteTensors. Convert explicitly so checkpoint recovery works
+            # for CUDA workers as well as CPU smoke tests.
+            cuda_rng_states = [
+                state.detach().cpu().to(dtype=torch.uint8)
+                for state in payload["cuda_rng_state_all"]
+            ]
+            torch.cuda.set_rng_state_all(cuda_rng_states)
         if load_replay and "replay" in payload:
             self.replay.load_state_dict(payload["replay"])
