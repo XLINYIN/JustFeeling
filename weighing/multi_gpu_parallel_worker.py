@@ -224,7 +224,11 @@ def main() -> None:
         """Return a globally balanced batch for the current curriculum."""
         unlocked = list(range(3, 3 - stage - 1, -1))
         total_slots = args.world_size * args.num_envs
-        slot_bins = [unlocked[i % len(unlocked)] for i in range(total_slots)]
+        # With 16 global slots and three unlocked bins, one slot is left over.
+        # Rotate that remainder so every bin receives the same count over a
+        # three-batch cycle instead of biasing the first bin.
+        rotation = batch_index % len(unlocked)
+        slot_bins = [unlocked[(i + rotation) % len(unlocked)] for i in range(total_slots)]
         counts = {bin_index: slot_bins.count(bin_index) for bin_index in unlocked}
         local_rows = []
         for local_index in range(args.num_envs):

@@ -84,9 +84,10 @@ batch boundary, when the synchronized mean
 relative mass error over the latest 200 completed episodes is at most 5% (and
 at least 200 episodes have been observed), stage 1 adds 25--30 degrees. The
 same rule then unlocks 20--25 degrees and finally 15--20 degrees. Every
-environment batch is globally balanced across the currently unlocked bins, so
-each bin receives the same number of slots, up to one slot when a batch cannot
-be divided exactly. The stage and batch cursor are written to each rank's
+environment batch is globally balanced across the currently unlocked bins. If
+the 16 global environment slots cannot be divided exactly (the three-bin
+stage gives 6/5/5), the extra slot rotates between bins and the counts are
+equal over the three-batch cycle. The stage and batch cursor are written to each rank's
 `progress_rankN.json` and restored on restart. Per episode,
 `relative_error = abs(retained_mass - target_mass) / target_mass` is recorded
 in `episodes_rankN.jsonl`; stage changes are recorded in
