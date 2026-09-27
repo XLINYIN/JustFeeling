@@ -12,6 +12,7 @@ import argparse
 import datetime as dt
 import json
 from collections import deque
+import math
 from pathlib import Path
 import signal
 import sys
@@ -340,7 +341,12 @@ def main() -> None:
     deadline = float(start_clock.item()) + max(0.01, args.duration_hours * 3600.0)
     next_checkpoint = time.monotonic() + max(1.0, args.checkpoint_minutes * 60.0)
     batch_finished = np.zeros(args.num_envs, dtype=bool)
-    curriculum_errors = deque(maxlen=args.curriculum_window)
+    # Each rank keeps only its share so the all-reduced window is globally
+    # bounded by --curriculum-window rather than world_size times larger.
+    local_curriculum_window = max(
+        1, math.ceil(args.curriculum_window / args.world_size)
+    )
+    curriculum_errors = deque(maxlen=local_curriculum_window)
     last_metrics_step = agent.gradient_steps
     reward_window: list[float] = []
     success_window = 0
