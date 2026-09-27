@@ -147,6 +147,8 @@ def main() -> None:
 
     if args.rank < 0 or args.rank >= args.world_size:
         raise ValueError("rank must be in [0, world_size)")
+    if args.curriculum_window <= 0 or not 0 < args.curriculum_min_episodes <= args.curriculum_window:
+        raise ValueError("curriculum minimum episodes must fit the positive error window")
     if args.num_envs <= 0:
         raise ValueError("--num-envs must be positive")
 
@@ -230,7 +232,6 @@ def main() -> None:
         # three-batch cycle instead of biasing the first bin.
         rotation = batch_index % len(unlocked)
         slot_bins = [unlocked[(i + rotation) % len(unlocked)] for i in range(total_slots)]
-        counts = {bin_index: slot_bins.count(bin_index) for bin_index in unlocked}
         local_rows = []
         for local_index in range(args.num_envs):
             global_index = args.rank * args.num_envs + local_index
@@ -239,10 +240,19 @@ def main() -> None:
                 1 for item in slot_bins[:global_index]
                 if item == bin_index
             )
-            row_index = (batch_index * counts[bin_index] + offset) % len(aor_bins[bin_index])
+            cycles, remaining_batches = divmod(batch_index, len(unlocked))
+            prior_slots = cycles * total_slots + sum(
+                sum(unlocked[(i + rotation_index) % len(unlocked)] == bin_index
+                    for i in range(total_slots))
+                for rotation_index in range(remaining_batches)
+            )
+            row_index = (prior_slots + offset) % len(aor_bins[bin_index])
             local_rows.append(aor_bins[bin_index][row_index])
         return local_rows
 
+    resume_cursor = torch.tensor([curriculum_stage, curriculum_batch_index], device=device)
+    dist.broadcast(resume_cursor, src=0)
+    curriculum_stage, curriculum_batch_index = map(int, resume_cursor.tolist())
     rows = curriculum_batch_rows(curriculum_stage, curriculum_batch_index)
     print(json.dumps({
         "event": "catalog_selection",
@@ -275,11 +285,15 @@ def main() -> None:
     rank_checkpoint = args.checkpoint.with_name(
         f"{args.checkpoint.stem}.rank{args.rank}{args.checkpoint.suffix}"
     )
+    print(json.dumps({"event": "checkpoint_load_started", "rank": args.rank}), flush=True)
     if rank_checkpoint.exists():
         agent.load(rank_checkpoint, load_replay=True)
     elif args.checkpoint.exists():
         agent.load(args.checkpoint, load_replay=False)
 
+    print(json.dumps({"event": "checkpoint_load_complete", "rank": args.rank,
+                      "local_environment_steps": agent.environment_steps,
+                      "gradient_steps": agent.gradient_steps}), flush=True)
     _broadcast_module(agent.scaler, dist)
     _broadcast_module(agent.actor, dist)
     _broadcast_module(agent.critic, dist)
@@ -288,7 +302,11 @@ def main() -> None:
     _broadcast_optimizer(agent.actor_optimizer, dist, args.rank)
     _broadcast_optimizer(agent.critic_optimizer, dist, args.rank)
     _broadcast_optimizer(agent.alpha_optimizer, dist, args.rank)
+    gradient_counter = torch.tensor(agent.gradient_steps, device=device)
+    dist.broadcast(gradient_counter, src=0)
+    agent.gradient_steps = int(gradient_counter.item())
     dist.barrier()
+    print(json.dumps({"event": "learner_synchronized", "rank": args.rank}), flush=True)
 
     stop_requested = False
 
@@ -328,7 +346,9 @@ def main() -> None:
         ])
         return batch_env, batch_mu, batch_logvar, batch_counts, batch_builders, batch_observations
 
+    print(json.dumps({"event": "environment_build_started", "rank": args.rank}), flush=True)
     env, latent_mu, latent_logvar, history_counts, builders, observations = build_batch(rows)
+    print(json.dumps({"event": "environment_build_complete", "rank": args.rank}), flush=True)
 
     log_path = args.log_dir / f"episodes_rank{args.rank}.jsonl"
     metrics_path = args.log_dir / f"metrics_rank{args.rank}.jsonl"
@@ -339,6 +359,9 @@ def main() -> None:
         start_clock[0] = time.monotonic()
     dist.broadcast(start_clock, src=0)
     deadline = float(start_clock.item()) + max(0.01, args.duration_hours * 3600.0)
+    global_counter = torch.tensor(agent.environment_steps, device=device)
+    dist.all_reduce(global_counter, op=dist.ReduceOp.SUM)
+    global_environment_steps = int(global_counter.item())
     next_checkpoint = time.monotonic() + max(1.0, args.checkpoint_minutes * 60.0)
     batch_finished = np.zeros(args.num_envs, dtype=bool)
     # Each rank keeps only its share so the all-reduced window is globally
@@ -420,7 +443,7 @@ def main() -> None:
                         "powder_ids": [row.candidate_key for row in rows],
                         "aor_deg": [row.angle_deg for row in rows],
                         "local_environment_steps": agent.environment_steps,
-                        "global_environment_steps": agent.environment_steps * args.world_size,
+                        "global_environment_steps": global_environment_steps,
                         "success_count": success_window,
                         "overshoot_count": overshoot_window,
                         "timeout_count": timeout_window,
@@ -428,68 +451,73 @@ def main() -> None:
                     metrics_log.flush()
                     success_window = overshoot_window = timeout_window = 0
                     continue
-                if local_batch_done:
-                    time.sleep(0.01)
-                    continue
+                # A finished rank skips only physics/data collection. It MUST
+                # still join every readiness, gradient and checkpoint collective.
+                if not local_batch_done:
+                    finished_before_step = batch_finished.copy()
+                    actions = agent.act(observations)
+                    action_tensor = torch.as_tensor(actions, dtype=torch.float32, device=env.device)
+                    next_raw, rewards, terminated, truncated, extras = env.step(action_tensor)
+                    next_legacy = next_raw["policy"].detach().cpu().numpy()
+                    done = (terminated | truncated).detach().cpu().numpy().astype(bool)
 
-                actions = agent.act(observations)
-                action_tensor = torch.as_tensor(actions, dtype=torch.float32, device=env.device)
-                next_raw, rewards, terminated, truncated, extras = env.step(action_tensor)
-                next_legacy = next_raw["policy"].detach().cpu().numpy()
-                done = (terminated | truncated).detach().cpu().numpy().astype(bool)
+                    outcome = extras.get("task_outcome")
+                    if outcome is not None:
+                        for env_id in range(args.num_envs):
+                            if not done[env_id] or batch_finished[env_id]:
+                                continue
+                            record = {
+                                "rank": args.rank,
+                                "env_id": env_id,
+                                "powder_id": rows[env_id].candidate_key,
+                                "aor_deg": rows[env_id].angle_deg,
+                                "mass_on_spoon_kg": outcome["mass_on_spoon_kg"][env_id],
+                                "target_mass_kg": outcome["target_mass_kg"][env_id],
+                                "success": outcome["success"][env_id],
+                                "overshoot": outcome["overshoot"][env_id],
+                                "timeout": outcome["timeout"][env_id],
+                                "local_environment_steps": agent.environment_steps,
+                                "global_environment_steps": global_environment_steps,
+                                "gradient_steps": agent.gradient_steps,
+                            }
+                            success_window += int(record["success"])
+                            overshoot_window += int(record["overshoot"])
+                            timeout_window += int(record["timeout"])
+                            relative_error = abs(
+                                float(record["mass_on_spoon_kg"])
+                                - float(record["target_mass_kg"])
+                            ) / max(float(record["target_mass_kg"]), 1.0e-12)
+                            record["relative_error"] = relative_error
+                            curriculum_errors.append(relative_error)
+                            batch_finished[env_id] = True
+                            log.write(json.dumps(record) + "\n")
+                            log.flush()
 
-                outcome = extras.get("task_outcome")
-                if outcome is not None:
-                    for env_id in range(args.num_envs):
-                        if not done[env_id]:
-                            continue
-                        record = {
-                            "rank": args.rank,
-                            "env_id": env_id,
-                            "powder_id": rows[env_id].candidate_key,
-                            "aor_deg": rows[env_id].angle_deg,
-                            "mass_on_spoon_kg": outcome["mass_on_spoon_kg"][env_id],
-                            "target_mass_kg": outcome["target_mass_kg"][env_id],
-                            "success": outcome["success"][env_id],
-                            "overshoot": outcome["overshoot"][env_id],
-                            "timeout": outcome["timeout"][env_id],
-                            "local_environment_steps": agent.environment_steps,
-                            "global_environment_steps": agent.environment_steps * args.world_size,
-                            "gradient_steps": agent.gradient_steps,
-                        }
-                        success_window += int(record["success"])
-                        overshoot_window += int(record["overshoot"])
-                        timeout_window += int(record["timeout"])
-                        relative_error = abs(
-                            float(record["mass_on_spoon_kg"])
-                            - float(record["target_mass_kg"])
-                        ) / max(float(record["target_mass_kg"]), 1.0e-12)
-                        record["relative_error"] = relative_error
-                        curriculum_errors.append(relative_error)
-                        batch_finished[env_id] = True
-                        log.write(json.dumps(record) + "\n")
-                        log.flush()
+                    for i in np.flatnonzero(done):
+                        if provider is None:
+                            builders[i] = RatioObservationBuilder(float(next_legacy[i, 0]), 0, False, False)
+                        else:
+                            builders[i] = RatioObservationBuilder(
+                                float(next_legacy[i, 0]), args.latent_dim, True, True,
+                                history_count=int(history_counts[i])
+                            )
+                    # A reset changes the initial-mass denominator. Rebuild the
+                    # observation after replacing the builder so the first action
+                    # of the new episode uses the new mass reference.
+                    next_observations = np.stack([
+                        builders[i](next_legacy[i], latent_mu[i], latent_logvar[i], int(history_counts[i]))
+                        if provider is not None else builders[i](next_legacy[i], latent_mu[i])
+                        for i in range(args.num_envs)
+                    ])
+                    active = ~finished_before_step
+                    agent.replay.add_batch(observations[active], actions[active], rewards.detach().cpu().numpy()[active], next_observations[active], done[active])
+                    agent.environment_steps += int(active.sum())
+                    reward_window.extend(float(value) for value in rewards.detach().cpu().numpy()[active])
+                    observations = next_observations
 
-                for i in np.flatnonzero(done):
-                    if provider is None:
-                        builders[i] = RatioObservationBuilder(float(next_legacy[i, 0]), 0, False, False)
-                    else:
-                        builders[i] = RatioObservationBuilder(
-                            float(next_legacy[i, 0]), args.latent_dim, True, True,
-                            history_count=int(history_counts[i])
-                        )
-                # A reset changes the initial-mass denominator. Rebuild the
-                # observation after replacing the builder so the first action
-                # of the new episode uses the new mass reference.
-                next_observations = np.stack([
-                    builders[i](next_legacy[i], latent_mu[i], latent_logvar[i], int(history_counts[i]))
-                    if provider is not None else builders[i](next_legacy[i], latent_mu[i])
-                    for i in range(args.num_envs)
-                ])
-                agent.replay.add_batch(observations, actions, rewards.detach().cpu().numpy(), next_observations, done)
-                agent.environment_steps += args.num_envs
-                reward_window.extend(float(value) for value in rewards.detach().cpu().numpy())
-
+                global_counter = torch.tensor(agent.environment_steps, device=device)
+                dist.all_reduce(global_counter, op=dist.ReduceOp.SUM)
+                global_environment_steps = int(global_counter.item())
                 ready_flag = torch.tensor(int(agent.ready_to_update()), device=device)
                 dist.all_reduce(ready_flag, op=dist.ReduceOp.MIN)
                 if bool(ready_flag.item()):
@@ -499,7 +527,7 @@ def main() -> None:
                             "event": "training_metrics",
                             "rank": args.rank,
                             "local_environment_steps": agent.environment_steps,
-                            "global_environment_steps": agent.environment_steps * args.world_size,
+                            "global_environment_steps": global_environment_steps,
                             "gradient_steps": agent.gradient_steps,
                             "replay_size": len(agent.replay),
                             "mean_reward_window": float(np.mean(reward_window[-100:])) if reward_window else 0.0,
@@ -507,9 +535,10 @@ def main() -> None:
                         }) + "\n")
                         metrics_log.flush()
                         last_metrics_step = agent.gradient_steps
-                observations = next_observations
 
-                checkpoint_due = time.monotonic() >= next_checkpoint
+                checkpoint_flag = torch.tensor(int(time.monotonic() >= next_checkpoint), device=device)
+                dist.all_reduce(checkpoint_flag, op=dist.ReduceOp.MAX)
+                checkpoint_due = bool(checkpoint_flag.item())
                 if checkpoint_due and args.rank == 0:
                     agent.save(args.checkpoint, include_replay=False)
                 if checkpoint_due:
@@ -523,13 +552,17 @@ def main() -> None:
             if args.rank == 0:
                 agent.save(args.checkpoint, include_replay=False)
             agent.save(rank_checkpoint, include_replay=True)
+            progress_path.write_text(json.dumps({
+                "curriculum_stage": curriculum_stage,
+                "curriculum_batch_index": curriculum_batch_index,
+            }), encoding="utf-8")
             print(json.dumps({
                 "rank": args.rank,
                 "world_size": args.world_size,
                 "num_envs": args.num_envs,
                 "checkpoint": str(args.checkpoint),
                 "local_environment_steps": agent.environment_steps,
-                "global_environment_steps": agent.environment_steps * args.world_size,
+                "global_environment_steps": global_environment_steps,
                 "gradient_steps": agent.gradient_steps,
                 "stop_requested": stop_requested,
             }), flush=True)
