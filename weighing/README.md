@@ -71,6 +71,28 @@ matched to the latent history.
 The shared checkpoint is `sac_shared.pt`. Each rank also writes
 `sac_shared.rankN.pt`, which contains its replay buffer, optimizer state,
 environment and gradient counters, PyTorch RNG state, and the powder batch
-cursor. `metrics_rankN.jsonl` records losses, replay size, rewards, and global
+cursor. The workers synchronize before loading each new powder batch, so the
+AoR slots remain balanced across all four GPUs. `metrics_rankN.jsonl` records losses, replay size, rewards, and global
 steps; `episodes_rankN.jsonl` records success, overshoot, timeout, target mass,
 and retained mass.
+
+## AoR curriculum
+
+The default four-GPU launcher uses a four-stage curriculum over the endpoint
+catalog. Stage 0 samples only 30--35 degrees. At each synchronized powder
+batch boundary, when the synchronized mean
+relative mass error over the latest 200 completed episodes is at most 5% (and
+at least 200 episodes have been observed), stage 1 adds 25--30 degrees. The
+same rule then unlocks 20--25 degrees and finally 15--20 degrees. Every
+environment batch is globally balanced across the currently unlocked bins, so
+each bin receives the same number of slots, up to one slot when a batch cannot
+be divided exactly. The stage and batch cursor are written to each rank's
+`progress_rankN.json` and restored on restart. Per episode,
+`relative_error = abs(retained_mass - target_mass) / target_mass` is recorded
+in `episodes_rankN.jsonl`; stage changes are recorded in
+`metrics_rankN.jsonl` as `curriculum_update` events.
+
+The launcher writes to the separate default run directory
+`data/260010243/weighing_latent_curriculum_4gpu_all2000_30s`, so it does not
+mix curriculum metrics or replay with the earlier all-range run. Override
+`RUN_ROOT` when resuming a specific curriculum run.

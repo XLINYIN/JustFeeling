@@ -2,12 +2,13 @@
 set -euo pipefail
 
 # Four synchronized SAC workers, frozen perception latent, all 2,000
-# endpoint-backed powders in the 15--35 degree catalog.
+# endpoint-backed powders in the 15--35 degree catalog. Training uses AoR
+# curriculum stages: 30--35, then 25--30, then 20--25, then 15--20.
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PYTHON_BIN="${ISAACLAB_PYTHON:-/opt/miniconda3/envs/isaaclab3/bin/python}"
 DATA_ROOT="${DATA_ROOT:-/data/260010243/New_True_Powder_Weighting}"
 DURATION_HOURS="${DURATION_HOURS:-48}"
-RUN_ROOT="${RUN_ROOT:-$ROOT_DIR/data/260010243/weighing_latent_4gpu_all2000_30s}"
+RUN_ROOT="${RUN_ROOT:-$ROOT_DIR/data/260010243/weighing_latent_curriculum_4gpu_all2000_30s}"
 WORLD_SIZE=4
 NUM_ENVS="${NUM_ENVS:-4}"
 POWDER_COUNT=2000
@@ -42,6 +43,8 @@ for rank in $(seq 0 $((WORLD_SIZE - 1))); do
       --min-aor 15 --max-aor 35 --powder-count "$POWDER_COUNT" \
       --duration-hours "$DURATION_HOURS" --learning-starts "$LEARNING_STARTS" \
       --batch-size "$BATCH_SIZE" --checkpoint-minutes 10 \
+      --curriculum-threshold 0.05 --curriculum-window 200 \
+      --curriculum-min-episodes 200 \
       --checkpoint "$CHECKPOINT" --log-dir "$RUN_ROOT/logs"
   ) > "$RUN_ROOT/logs/worker_rank${rank}.log" 2>&1 &
   PIDS+=("$!")

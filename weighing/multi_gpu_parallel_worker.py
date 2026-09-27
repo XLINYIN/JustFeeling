@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+from collections import deque
 from pathlib import Path
 import signal
 import sys
@@ -21,7 +22,7 @@ from isaaclab.app import AppLauncher
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "weighing"))
-from powder_catalog import load_catalog, stratified_select_catalog
+from powder_catalog import load_catalog
 from perception_adapter import EpisodeLatentProvider, zero_latents
 from ratio_observation import RatioObservationBuilder, ratio_observation_dim
 from sac_agent import PowderSACAgent, SACConfig
@@ -35,7 +36,7 @@ parser.add_argument("--catalog", type=Path, default=ROOT / "aor_training_d0p6mm_
 parser.add_argument("--min-aor", type=float, default=15.0)
 parser.add_argument("--max-aor", type=float, default=35.0)
 parser.add_argument("--powder-count", type=int, default=2000,
-                    help="number of endpoint-backed catalog rows to cycle through")
+                    help="must equal the endpoint-backed catalog size")
 parser.add_argument("--powder-batch-size", type=int, default=4,
                     help="new powder rows loaded per environment batch")
 parser.add_argument("--duration-hours", type=float, default=48.0)
@@ -51,6 +52,12 @@ parser.add_argument("--latent-dim", type=int, default=8)
 parser.add_argument("--checkpoint-minutes", type=float, default=10.0)
 parser.add_argument("--metrics-interval", type=int, default=100,
                     help="gradient updates between metrics records")
+parser.add_argument("--curriculum-threshold", type=float, default=0.05,
+                    help="relative mass error required to unlock the next AoR bin")
+parser.add_argument("--curriculum-window", type=int, default=200,
+                    help="recent completed episodes used for curriculum decisions")
+parser.add_argument("--curriculum-min-episodes", type=int, default=200,
+                    help="minimum global episodes before an AoR bin can unlock")
 parser.add_argument("--learning-starts", type=int, default=400)
 parser.add_argument("--batch-size", type=int, default=256)
 parser.add_argument("--seed", type=int, default=20260922)
@@ -181,10 +188,19 @@ def main() -> None:
         if not catalog:
             raise ValueError("the selected AoR range has no endpoint-backed powder rows")
     endpoint_backed_catalog_rows = len(catalog)
-    catalog = stratified_select_catalog(
-        catalog, args.powder_count, min_aor_deg=args.min_aor,
-        max_aor_deg=args.max_aor, seed=args.seed,
-    )
+    if args.powder_count != endpoint_backed_catalog_rows:
+        raise ValueError(
+            f"--powder-count must equal endpoint-backed catalog size {endpoint_backed_catalog_rows}"
+        )
+    aor_edges = (15.0, 20.0, 25.0, 30.0, 35.0)
+    aor_bins = [
+        [row for row in catalog
+         if aor_edges[i] <= row.angle_deg < aor_edges[i + 1]
+         or (i == 3 and aor_edges[i] <= row.angle_deg <= aor_edges[i + 1])]
+        for i in range(4)
+    ]
+    if any(not group for group in aor_bins):
+        raise ValueError("every 5-degree AoR curriculum bin must contain endpoint-backed rows")
     if args.powder_batch_size != args.num_envs:
         raise ValueError("--powder-batch-size must equal --num-envs")
     shard = catalog[args.rank :: args.world_size]
@@ -192,22 +208,47 @@ def main() -> None:
         raise ValueError("each rank needs at least --num-envs endpoint-backed rows")
     args.log_dir.mkdir(parents=True, exist_ok=True)
     progress_path = args.log_dir / f"progress_rank{args.rank}.json"
-    powder_batch_cursor = 0
+    curriculum_stage = 0
+    curriculum_batch_index = 0
     if progress_path.exists():
         try:
-            powder_batch_cursor = int(json.loads(progress_path.read_text(encoding="utf-8"))["powder_batch_cursor"])
+            progress = json.loads(progress_path.read_text(encoding="utf-8"))
+            curriculum_stage = int(progress.get("curriculum_stage", 0))
+            curriculum_batch_index = int(progress.get("curriculum_batch_index", 0))
         except (KeyError, TypeError, ValueError, json.JSONDecodeError):
-            powder_batch_cursor = 0
-    powder_batch_cursor %= len(shard)
-    if powder_batch_cursor % args.num_envs:
-        powder_batch_cursor -= powder_batch_cursor % args.num_envs
-    rows = shard[:args.num_envs]
+            curriculum_stage = 0
+            curriculum_batch_index = 0
+    curriculum_stage = max(0, min(3, curriculum_stage))
+
+    def curriculum_batch_rows(stage: int, batch_index: int):
+        """Return a globally balanced batch for the current curriculum."""
+        unlocked = list(range(3, 3 - stage - 1, -1))
+        total_slots = args.world_size * args.num_envs
+        slot_bins = [unlocked[i % len(unlocked)] for i in range(total_slots)]
+        counts = {bin_index: slot_bins.count(bin_index) for bin_index in unlocked}
+        local_rows = []
+        for local_index in range(args.num_envs):
+            global_index = args.rank * args.num_envs + local_index
+            bin_index = slot_bins[global_index]
+            offset = sum(
+                1 for item in slot_bins[:global_index]
+                if item == bin_index
+            )
+            row_index = (batch_index * counts[bin_index] + offset) % len(aor_bins[bin_index])
+            local_rows.append(aor_bins[bin_index][row_index])
+        return local_rows
+
+    rows = curriculum_batch_rows(curriculum_stage, curriculum_batch_index)
     print(json.dumps({
         "event": "catalog_selection",
         "rank": args.rank,
         "endpoint_backed_catalog_rows": endpoint_backed_catalog_rows,
         "selected_rows": len(catalog),
-        "rank_rows": len(shard),
+        "curriculum_stage": curriculum_stage,
+        "unlocked_aor_bins": [
+            [aor_edges[i], aor_edges[i + 1]]
+            for i in range(3, 3 - curriculum_stage - 1, -1)
+        ],
         "worker_aor_deg": [round(row.angle_deg, 6) for row in rows],
         "worker_powder_ids": [row.candidate_key for row in rows],
     }), flush=True)
@@ -295,6 +336,7 @@ def main() -> None:
     deadline = float(start_clock.item()) + max(0.01, args.duration_hours * 3600.0)
     next_checkpoint = time.monotonic() + max(1.0, args.checkpoint_minutes * 60.0)
     batch_finished = np.zeros(args.num_envs, dtype=bool)
+    curriculum_errors = deque(maxlen=args.curriculum_window)
     last_metrics_step = agent.gradient_steps
     reward_window: list[float] = []
     success_window = 0
@@ -311,6 +353,74 @@ def main() -> None:
                 dist.all_reduce(deadline_flag, op=dist.ReduceOp.MAX)
                 if bool(stop_flag.item()) or bool(deadline_flag.item()):
                     break
+
+                # Keep the globally balanced curriculum batches aligned. A
+                # rank whose four episodes finish early waits here while the
+                # other ranks finish their current batch; all ranks then
+                # rebuild their environments together.
+                local_batch_done = bool(np.all(batch_finished))
+                batch_done_flag = torch.tensor(int(local_batch_done), device=device)
+                dist.all_reduce(batch_done_flag, op=dist.ReduceOp.MIN)
+                if bool(batch_done_flag.item()):
+                    local_stats = torch.tensor([
+                        float(sum(curriculum_errors)), float(len(curriculum_errors))
+                    ], dtype=torch.float64, device=device)
+                    dist.all_reduce(local_stats, op=dist.ReduceOp.SUM)
+                    proposed_stage = torch.tensor(curriculum_stage, dtype=torch.int64, device=device)
+                    global_error = float(local_stats[0].item() / max(local_stats[1].item(), 1.0))
+                    if (
+                        args.rank == 0
+                        and curriculum_stage < 3
+                        and local_stats[1].item() >= args.curriculum_min_episodes
+                        and global_error <= args.curriculum_threshold
+                    ):
+                        proposed_stage += 1
+                    dist.broadcast(proposed_stage, src=0)
+                    if int(proposed_stage.item()) != curriculum_stage:
+                        old_stage = curriculum_stage
+                        curriculum_stage = int(proposed_stage.item())
+                        curriculum_errors.clear()
+                        metrics_log.write(json.dumps({
+                            "event": "curriculum_update",
+                            "rank": args.rank,
+                            "old_stage": old_stage,
+                            "new_stage": curriculum_stage,
+                            "global_relative_error": global_error,
+                            "global_window_episodes": int(local_stats[1].item()),
+                        }) + "\n")
+                        metrics_log.flush()
+                    if args.rank == 0:
+                        agent.save(args.checkpoint, include_replay=False)
+                    agent.save(rank_checkpoint, include_replay=True)
+                    env.close()
+                    curriculum_batch_index += 1
+                    progress_path.write_text(json.dumps({
+                        "curriculum_stage": curriculum_stage,
+                        "curriculum_batch_index": curriculum_batch_index,
+                    }), encoding="utf-8")
+                    rows = curriculum_batch_rows(curriculum_stage, curriculum_batch_index)
+                    env, latent_mu, latent_logvar, history_counts, builders, observations = build_batch(rows)
+                    batch_finished.fill(False)
+                    metrics_log.write(json.dumps({
+                        "event": "powder_batch_loaded",
+                        "rank": args.rank,
+                        "curriculum_stage": curriculum_stage,
+                        "curriculum_batch_index": curriculum_batch_index,
+                        "relative_error_window_mean": float(np.mean(curriculum_errors)) if curriculum_errors else None,
+                        "powder_ids": [row.candidate_key for row in rows],
+                        "aor_deg": [row.angle_deg for row in rows],
+                        "local_environment_steps": agent.environment_steps,
+                        "global_environment_steps": agent.environment_steps * args.world_size,
+                        "success_count": success_window,
+                        "overshoot_count": overshoot_window,
+                        "timeout_count": timeout_window,
+                    }) + "\n")
+                    metrics_log.flush()
+                    success_window = overshoot_window = timeout_window = 0
+                    continue
+                if local_batch_done:
+                    time.sleep(0.01)
+                    continue
 
                 actions = agent.act(observations)
                 action_tensor = torch.as_tensor(actions, dtype=torch.float32, device=env.device)
@@ -340,6 +450,12 @@ def main() -> None:
                         success_window += int(record["success"])
                         overshoot_window += int(record["overshoot"])
                         timeout_window += int(record["timeout"])
+                        relative_error = abs(
+                            float(record["mass_on_spoon_kg"])
+                            - float(record["target_mass_kg"])
+                        ) / max(float(record["target_mass_kg"]), 1.0e-12)
+                        record["relative_error"] = relative_error
+                        curriculum_errors.append(relative_error)
                         batch_finished[env_id] = True
                         log.write(json.dumps(record) + "\n")
                         log.flush()
@@ -383,40 +499,15 @@ def main() -> None:
                         last_metrics_step = agent.gradient_steps
                 observations = next_observations
 
-                if bool(np.all(batch_finished)):
-                    if args.rank == 0:
-                        agent.save(args.checkpoint, include_replay=False)
-                    agent.save(rank_checkpoint, include_replay=True)
-                    progress_path.write_text(json.dumps({"powder_batch_cursor": powder_batch_cursor}), encoding="utf-8")
-                    env.close()
-                    powder_batch_cursor += args.num_envs
-                    if powder_batch_cursor >= len(shard):
-                        powder_batch_cursor = 0
-                    progress_path.write_text(json.dumps({"powder_batch_cursor": powder_batch_cursor}), encoding="utf-8")
-                    rows = shard[powder_batch_cursor:powder_batch_cursor + args.num_envs]
-                    env, latent_mu, latent_logvar, history_counts, builders, observations = build_batch(rows)
-                    batch_finished.fill(False)
-                    metrics_log.write(json.dumps({
-                        "event": "powder_batch_loaded",
-                        "rank": args.rank,
-                        "powder_batch_cursor": powder_batch_cursor,
-                        "powder_ids": [row.candidate_key for row in rows],
-                        "aor_deg": [row.angle_deg for row in rows],
-                        "local_environment_steps": agent.environment_steps,
-                        "global_environment_steps": agent.environment_steps * args.world_size,
-                        "success_count": success_window,
-                        "overshoot_count": overshoot_window,
-                        "timeout_count": timeout_window,
-                    }) + "\n")
-                    metrics_log.flush()
-                    success_window = overshoot_window = timeout_window = 0
-
                 checkpoint_due = time.monotonic() >= next_checkpoint
                 if checkpoint_due and args.rank == 0:
                     agent.save(args.checkpoint, include_replay=False)
                 if checkpoint_due:
                     agent.save(rank_checkpoint, include_replay=True)
-                    progress_path.write_text(json.dumps({"powder_batch_cursor": powder_batch_cursor}), encoding="utf-8")
+                    progress_path.write_text(json.dumps({
+                        "curriculum_stage": curriculum_stage,
+                        "curriculum_batch_index": curriculum_batch_index,
+                    }), encoding="utf-8")
                     next_checkpoint = time.monotonic() + max(1.0, args.checkpoint_minutes * 60.0)
         finally:
             if args.rank == 0:
