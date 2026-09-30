@@ -1,0 +1,23 @@
+{
+  "total_unique_powders": 3500,
+  "manifest_powders": 3500,
+  "ascending_rows": 2096,
+  "descending_rows": 1408,
+  "cross_direction_overlap": 4,
+  "duplicate_policy": "prefer ascending low_to_high record",
+  "selected_from_ascending": 2096,
+  "selected_from_descending": 1404,
+  "probes_per_powder": 30,
+  "missing_ids": [],
+  "unexpected_ids": [],
+  "overlap_ids": [
+    "2ede375612a30982",
+    "2f6f6700f52d97a4",
+    "2f91376f40e77f99",
+    "2fedadcae791bffe"
+  ],
+  "source_directories": {
+    "ascending": "/data/260010243/endpoint_probes_15_50_500x7_30_4gpu",
+    "descending": "/data/260010243/endpoint_probes_15_50_500x7_30_4gpu_high_to_low"
+  }
+}

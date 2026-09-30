@@ -13,26 +13,25 @@ JustFeeling/
 
 入口：[perception/README.md](perception/README.md)
 
-当前冻结模型是一个 8 维行为 latent：
+当前重新训练方案使用一个 16 维确定性 latent：
 
 ```text
-无序 endpoint 历史
+无序 endpoint 历史（每个粉末采样 5 个子集，每个子集随机采样 6–12 条）
   → DeepSets masked pooling
-  → latent_mu / latent_logvar
-  → 候选动作的剩余比例预测
+  → latent_z
+  → 连续 AoR 回归辅助监督
 ```
 
 模型输入只有动作类型、动作幅度、动作速度和质量比例。`powder_id`、AoR、绝对
 质量、位姿、`probe_index` 和仿真参数不会进入模型。
 
-已完成的 H100 训练权重位于：
+当前感知数据使用 15–50° 的连续 AoR 范围。五个子集共享同一个粉末的 AoR
+标签，并对十个子集对施加 latent 一致性损失；同一子集内部无放回采样，子集
+之间允许重叠。
 
-```text
-perception/checkpoints/behavioral_latent_seed41_best.pt
-```
-
-在未见粉末测试集上，使用 9 条历史预测留出 probe 的剩余比例 MAE 约为 0.0209，
-对应剩余质量 MAE 约 35 mg。当前权重作为冻结 encoder 接入称量智能体。
+旧的 posterior/响应预测权重已经清除。新的感知训练入口为
+`perception/train_aor_latent.py`，四 GPU 启动脚本为
+`train_aor_latent_4gpu.sh`。训练和测试按照粉末 ID 划分为 80/20，不使用验证集。
 
 ## 2. 环境
 
@@ -64,19 +63,16 @@ from environment.powder_env import PowderSpoonEnv, PowderSpoonEnvCfg
 from weighing.task_environment import PowderWeighingTaskEnv, PowderWeighingTaskEnvCfg
 ```
 
-称量智能体的默认 observation 为 24 维：
+称量智能体的新 observation 将使用：
 
 ```text
 7 维称量状态
-+ 8 维 latent_mu
-+ 8 维 latent_logvar
-+ 历史数量 / 9
++ 16 维确定性 latent_z
 ```
 
 7 维称量状态包含当前质量比例、目标质量比例、质量误差和上一个动作的四个参数，
-不包含 AoR 和粒子内部状态。`weighing/perception_adapter.py` 从 endpoint JSONL
-加载历史并调用冻结感知模型。缺少历史记录时会显式报错；`--no-perception` 才是
-无 latent 的对照实验。
+不包含 AoR 和粒子内部状态。称量智能体将从头开始训练，使用冻结后的 16 维
+`latent_z`；旧的 `latent_mu/latent_logvar` checkpoint 不再兼容。
 
 SAC 动作仍为四维连续动作，环境执行固定流程：
 
@@ -84,7 +80,8 @@ SAC 动作仍为四维连续动作，环境执行固定流程：
 Roll → Incline → Shake → restore → settle → task evaluation
 ```
 
-称量任务和 SAC learner 已分离，四 GPU 版本使用同步梯度更新一个共享网络。
+称量任务和 SAC learner 已分离，四 GPU 版本由四个采样 rank 提供经验，
+rank0 中央 learner 使用一个全局 ReplayBuffer 更新共享网络，再广播参数。
 
 ## 快速检查
 
@@ -100,12 +97,11 @@ python weighing/train_ratio_sac.py --smoke --device cpu \
 
 ```bash
 $ISAACLAB_PYTHON weighing/run_isaac_ratio_sac.py \
-  --probe-records data/260010243/endpoint_probes.jsonl \
-  --history-count 5 --episodes 100
+  --probe-records data/260010243/endpoint_probes_15_50_500x7_30_deduplicated/endpoint_probes_15_50_500x7_30_deduplicated.jsonl \
+  --history-count 12 --episodes 100
 ```
 
 ## 当前边界
 
-感知模型已经可以生成有用的粉末行为 latent，但称量智能体还没有完成使用该 latent
-后的正式训练和对照评估。主动感知动作标签仍是可选的模型伪标签，固定随机试探流程
-可以独立生成 latent。
+新的 AoR-supervised 感知模型尚未完成正式长时间训练。主动感知动作标签不属于当前
+方案，固定随机试探流程用于生成 endpoint 历史。

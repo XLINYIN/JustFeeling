@@ -26,18 +26,18 @@ parser.add_argument("--powder-count", type=int, default=1)
 parser.add_argument("--episodes", type=int, default=100)
 parser.add_argument("--episodes-per-powder", type=int, default=None)
 parser.add_argument("--eval-only", action="store_true")
-parser.add_argument("--episode-length-s", type=float, default=30.0)
+parser.add_argument("--episode-length-s", type=float, default=50.0)
 parser.add_argument("--macro-settle-time-s", type=float, default=1.0)
 parser.add_argument("--learning-starts", type=int, default=1200)
 parser.add_argument("--batch-size", type=int, default=256)
 parser.add_argument("--checkpoint", type=Path, default=Path("data/260010243/ratio_sac.pt"))
 parser.add_argument("--probe-records", type=Path, default=None)
 parser.add_argument("--perception-checkpoint", type=Path,
-                    default=ROOT / "perception" / "checkpoints" / "behavioral_latent_seed41_best.pt")
-parser.add_argument("--history-count", type=int, default=5)
+                    default=ROOT / "data" / "260010243" / "perception_aor_latent_15_50_5views" / "aor_latent_latest.pt")
+parser.add_argument("--history-count", type=int, default=12)
 parser.add_argument("--no-perception", action="store_true",
                     help="explicit ablation using zero latent and no history count")
-parser.add_argument("--latent-dim", type=int, default=8)
+parser.add_argument("--latent-dim", type=int, default=16)
 parser.add_argument("--seed", type=int, default=20260921)
 AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
@@ -72,7 +72,9 @@ def main() -> None:
             args.probe_records, args.perception_checkpoint,
             history_count=args.history_count, device="cpu"
         )
-        observation_dim = ratio_observation_dim(args.latent_dim, True, True)
+        if args.latent_dim != 16:
+            raise ValueError("the current frozen perception interface requires latent_dim=16")
+        observation_dim = ratio_observation_dim(args.latent_dim, False, True)
     agent = PowderSACAgent(SACConfig(observation_dim=observation_dim, action_dim=4,
                                      mass_reference_kg=1.0,
                                      learning_starts=args.learning_starts,
@@ -91,9 +93,9 @@ def main() -> None:
             cfg.powder_parameter_overrides_by_env = (row.to_env_overrides(),)
             env = PowderWeighingDirectEnv(cfg)
             if provider is None:
-                latent_mu = latent_logvar = history_counts = None
+                latent_z = history_counts = None
             else:
-                latent_mu, latent_logvar, history_counts = provider.batch([row.candidate_key])
+                latent_z, history_counts = provider.batch([row.candidate_key])
             try:
                 for episode in range(episodes_per_powder):
                     raw, _ = env.reset()
@@ -103,10 +105,10 @@ def main() -> None:
                         obs = builder(legacy, np.zeros(0, dtype=np.float32))
                     else:
                         builder = RatioObservationBuilder(
-                            float(legacy[0]), args.latent_dim, True, True,
+                            float(legacy[0]), args.latent_dim, False, True,
                             history_count=int(history_counts[0])
                         )
-                        obs = builder(legacy, latent_mu[0], latent_logvar[0], int(history_counts[0]))
+                        obs = builder(legacy, latent_z[0], history_count=int(history_counts[0]))
                     done = False
                     last_outcome = None
                     while not done:
@@ -117,7 +119,7 @@ def main() -> None:
                         if provider is None:
                             next_obs = builder(next_legacy, np.zeros(0, dtype=np.float32))
                         else:
-                            next_obs = builder(next_legacy, latent_mu[0], latent_logvar[0], int(history_counts[0]))
+                            next_obs = builder(next_legacy, latent_z[0], history_count=int(history_counts[0]))
                         done = bool(terminated[0].item() or truncated[0].item())
                         last_outcome = extras.get("task_outcome")
                         if not args.eval_only:

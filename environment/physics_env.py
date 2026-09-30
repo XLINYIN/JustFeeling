@@ -158,7 +158,7 @@ class PowderWeighingEnvCfg(DirectRLEnvCfg):
     decimation = 4
     # Each weighing episode has enough time for several complete
     # Roll -> Incline -> Shake -> restore macro actions.
-    episode_length_s = 30.0
+    episode_length_s = 50.0
     # Continuous SAC action:
     # [shake_amplitude, shake_speed, shake_incline, roll_amplitude]
     action_space = 4
@@ -257,11 +257,11 @@ class PowderWeighingEnvCfg(DirectRLEnvCfg):
 
     # The target is configured in kg, while the asymmetric tolerances are
     # configured in mg for convenient command-line tuning.
-    target_mass_kg: float = 300.0e-6
+    target_mass_kg: float = 550.0e-6
     # When enabled, each reset samples a new target in this range
     # (expressed in the same simulated mass units as target_mass_kg).
     randomize_target_mass: bool = True
-    target_mass_range_mg: tuple[float, float] = (200.0, 400.0)
+    target_mass_range_mg: tuple[float, float] = (400.0, 700.0)
     upper_tolerance_mass_mg: float = 20.0
     lower_tolerance_mass_mg: float = 20.0
 

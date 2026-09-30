@@ -11,11 +11,11 @@ class RatioObservationBuilder:
     The environment's legacy eight channels contain an AoR field.  The
     weighing agent never receives that field.  It receives normalized current
     and target mass, the four previous action parameters, the frozen
-    perception posterior, and the number of endpoint probes used to create it.
+    deterministic perception latent, and the number of endpoint probes used to create it.
     """
 
-    def __init__(self, initial_mass_kg: float, latent_dim: int = 8,
-                 include_logvar: bool = True, include_history_count: bool = True,
+    def __init__(self, initial_mass_kg: float, latent_dim: int = 16,
+                 include_logvar: bool = False, include_history_count: bool = True,
                  history_count: int = 0):
         if not np.isfinite(initial_mass_kg) or initial_mass_kg <= 0.0:
             raise ValueError("initial_mass_kg must be positive")
@@ -24,8 +24,8 @@ class RatioObservationBuilder:
         self.include_logvar = bool(include_logvar)
         self.include_history_count = bool(include_history_count)
         self.history_count = int(history_count)
-        if not 0 <= self.history_count <= 9:
-            raise ValueError("history_count must be in [0, 9]")
+        if not 0 <= self.history_count <= 12:
+            raise ValueError("history_count must be in [0, 12]")
 
     @property
     def observation_dim(self) -> int:
@@ -33,14 +33,14 @@ class RatioObservationBuilder:
             self.latent_dim, self.include_logvar, self.include_history_count
         )
 
-    def __call__(self, legacy_observation, latent_mu, latent_logvar=None,
+    def __call__(self, legacy_observation, latent_z, latent_logvar=None,
                  history_count: int | None = None):
         values = np.asarray(legacy_observation, dtype=np.float32)
         if values.shape[-1] != 8:
             raise ValueError("legacy observation must end in 8 channels")
-        mu = np.asarray(latent_mu, dtype=np.float32)
-        if mu.shape[-1] != self.latent_dim:
-            raise ValueError("latent_mu has the wrong dimension")
+        z = np.asarray(latent_z, dtype=np.float32)
+        if z.shape[-1] != self.latent_dim:
+            raise ValueError("latent_z has the wrong dimension")
         current = values[..., 0]
         target = values[..., 1]
         task = np.concatenate((
@@ -49,31 +49,31 @@ class RatioObservationBuilder:
             ((current - target) / self.initial_mass_kg)[..., None],
             values[..., 4:8],
         ), axis=-1)
-        pieces = [task, mu]
+        pieces = [task, z]
         if self.include_logvar:
             if latent_logvar is None:
                 raise ValueError("latent_logvar is required when include_logvar=True")
             logvar = np.asarray(latent_logvar, dtype=np.float32)
-            if logvar.shape != mu.shape:
-                raise ValueError("latent_logvar must match latent_mu")
+            if logvar.shape != z.shape:
+                raise ValueError("latent_logvar must match latent_z")
             pieces.append(logvar)
         if self.include_history_count:
             count = self.history_count if history_count is None else int(history_count)
-            if not 0 <= count <= 9:
-                raise ValueError("history_count must be in [0, 9]")
-            count_value = np.full(values.shape[:-1] + (1,), count / 9.0, dtype=np.float32)
+            if not 0 <= count <= 12:
+                raise ValueError("history_count must be in [0, 12]")
+            count_value = np.full(values.shape[:-1] + (1,), count / 12.0, dtype=np.float32)
             pieces.append(count_value)
         result = np.concatenate(pieces, axis=-1)
         return np.nan_to_num(result, nan=0.0, posinf=10.0, neginf=-10.0).astype(np.float32)
 
 
-def ratio_observation_dim(latent_dim: int = 8, include_logvar: bool = True,
+def ratio_observation_dim(latent_dim: int = 16, include_logvar: bool = False,
                           include_history_count: bool = True) -> int:
     return 7 + latent_dim * (2 if include_logvar else 1) + int(include_history_count)
 
 
 def torch_ratio_observation(legacy_observation: torch.Tensor, initial_mass_kg: float,
-                            latent_mu: torch.Tensor, latent_logvar: torch.Tensor | None = None,
+                            latent_z: torch.Tensor, latent_logvar: torch.Tensor | None = None,
                             history_count: torch.Tensor | None = None):
     if legacy_observation.shape[-1] != 8:
         raise ValueError("legacy observation must end in 8 channels")
@@ -83,9 +83,9 @@ def torch_ratio_observation(legacy_observation: torch.Tensor, initial_mass_kg: f
                       (target / initial_mass_kg).unsqueeze(-1),
                       ((current - target) / initial_mass_kg).unsqueeze(-1),
                       legacy_observation[..., 4:8]), dim=-1)
-    parts = [task, latent_mu]
+    parts = [task, latent_z]
     if latent_logvar is not None:
         parts.append(latent_logvar)
     if history_count is not None:
-        parts.append(history_count.reshape(*history_count.shape, 1) / 9.0)
+        parts.append(history_count.reshape(*history_count.shape, 1) / 12.0)
     return torch.cat(parts, dim=-1)

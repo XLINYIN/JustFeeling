@@ -1,38 +1,48 @@
 # Perception agent
 
-This package owns endpoint probing, unordered history encoding, the trained
-behavioral latent, and the frozen inference interface used by the weighing
-agent.
+This package owns endpoint probing and the deterministic perception model that
+will be frozen before weighing-agent training.
 
-## Canonical model
+## Current model contract
 
-`behavioral_latent.py` implements a masked DeepSets encoder. Each endpoint row
-contains only:
+`aor_latent.py` implements the current model. Each endpoint row contains five
+values:
 
 ```text
-[incline_one_hot, shake_one_hot, amplitude, speed, retained_mass_ratio]
+[incline_one_hot, shake_one_hot, normalized_amplitude,
+ normalized_speed, mass_after / mass_before]
 ```
 
-The encoder returns an 8-dimensional posterior (`mu`, `logvar`). A separate
-decoder predicts the retained ratio for a candidate Incline or Shake action.
-The model has no powder id, AoR, absolute mass, pose, probe index, or simulator
-parameter input.
+The encoder is a masked DeepSets model and returns one deterministic
+16-dimensional `latent_z`. It has no powder id, AoR input, absolute mass, pose,
+probe index, or simulator parameter input. A continuous AoR regression head is
+used only as training supervision; AoR is not supplied to the weighing agent.
+The current catalog covers continuous AoR values from 15 degrees through 50
+degrees.
+The prepared deduplicated file contains 3,500 powder IDs, 500 powders in each
+of the seven 5-degree bins, and 30 endpoint probes per powder.
 
-The completed H100 model is committed at
-`checkpoints/behavioral_latent_seed41_best.pt`. `inference.py` provides the
-single deployment interface:
+For every powder, training samples five independent unordered context subsets.
+Each subset contains a uniformly sampled integer number of rows from 6 through
+12, without replacement within that subset. Different subsets may overlap.
+All five views use the same AoR label and all ten view pairs receive a latent
+consistency loss. The split is 80% of complete powder IDs for training and
+20% for testing; there is no validation split.
 
-```python
-from perception.inference import FrozenPerceptionEncoder
+The training entry point is:
 
-encoder = FrozenPerceptionEncoder()
-latent = encoder.encode(record["probes"][:5])
-# latent.mu, latent.logvar, latent.history_count
+```bash
+python perception/train_aor_latent.py \
+  --input data/260010243/endpoint_probes_15_50_500x7_30_deduplicated/endpoint_probes_15_50_500x7_30_deduplicated.jsonl \
+  --output-dir data/260010243/perception_aor_latent_15_50_5views \
+  --latent-dim 16 --epochs 500
 ```
 
-The checkpoint is frozen before it is supplied to the weighing policy. A
-weighing episode should use a fixed number of valid endpoint probes (currently
-5 by default); the history is treated as an unordered set.
+On the four-GPU server, use `train_aor_latent_4gpu.sh`. The resulting
+`aor_latent_latest.pt` is the only checkpoint intended for the new weighing
+interface. The checkpoint records the AoR range, context range, number of
+views, sampling policy, train/test powder IDs, and metrics. It must be frozen
+before the weighing agent is trained.
 
 ## Endpoint collection
 
@@ -48,9 +58,8 @@ Incline uses 0–30 degrees at speed factor 0.15. Shake uses 2–15 mm and speed
 factor 0.10–0.25. The collector keeps `probe_index` in JSON for traceability,
 but it is never passed to the model.
 
-## Training and history experiments
+## Training records
 
-The scripts in `history_lab/` reproduce the powder-group split, multi-target
-response training and model-based action scoring. The committed summaries
-record the H100 run on 20,000 endpoint probes. The action labels remain
-experimental and are not required for the fixed random probe pipeline.
+Raw endpoint JSONL files are kept as data. Old posterior checkpoints and
+response-prediction results are not part of this model and have been removed.
+The new trainer writes only deterministic-AoR checkpoints and `metrics.jsonl`.

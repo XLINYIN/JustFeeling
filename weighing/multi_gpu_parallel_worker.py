@@ -1,9 +1,9 @@
-"""One shared SAC learner with four Isaac Lab data-parallel workers.
+"""Four Isaac Lab samplers feeding one rank-0 SAC learner.
 
 Each process owns one CUDA/PhysX context and ``--num-envs`` environments.
-After every local replay update, actor, critic and entropy gradients are
-averaged with ``torch.distributed``.  The result is one synchronized policy,
-while replay storage remains local to each GPU.
+Every simulation step sends its local transitions to rank 0. Rank 0 appends
+all transitions to one global replay buffer, performs the SAC update, and
+broadcasts the updated policy back to all samplers.
 """
 
 from __future__ import annotations
@@ -41,15 +41,17 @@ parser.add_argument("--powder-count", type=int, default=2000,
 parser.add_argument("--powder-batch-size", type=int, default=4,
                     help="new powder rows loaded per environment batch")
 parser.add_argument("--duration-hours", type=float, default=48.0)
-parser.add_argument("--checkpoint", type=Path, default=Path("data/260010243/4gpu_parallel_shake15_ls400/checkpoints/sac_shared.pt"))
-parser.add_argument("--log-dir", type=Path, default=Path("data/260010243/4gpu_parallel_shake15_ls400/logs"))
+parser.add_argument("--episode-length-s", type=float, default=50.0,
+                    help="maximum simulated time for one weighing episode")
+parser.add_argument("--checkpoint", type=Path, default=Path("data/260010243/weighing_latent_curriculum_4gpu_all2000_50s_random/checkpoints/sac_shared.pt"))
+parser.add_argument("--log-dir", type=Path, default=Path("data/260010243/weighing_latent_curriculum_4gpu_all2000_50s_random/logs"))
 parser.add_argument("--probe-records", type=Path, default=None)
 parser.add_argument("--perception-checkpoint", type=Path,
-                    default=ROOT / "perception" / "checkpoints" / "behavioral_latent_seed41_best.pt")
-parser.add_argument("--history-count", type=int, default=5)
+                    default=ROOT / "data" / "260010243" / "perception_aor_latent_single_gpu_5x_5views" / "aor_latent_latest.pt")
+parser.add_argument("--history-count", type=int, default=9)
 parser.add_argument("--no-perception", action="store_true",
                     help="explicit no-latent ablation")
-parser.add_argument("--latent-dim", type=int, default=8)
+parser.add_argument("--latent-dim", type=int, default=16)
 parser.add_argument("--checkpoint-minutes", type=float, default=10.0)
 parser.add_argument("--metrics-interval", type=int, default=100,
                     help="gradient updates between metrics records")
@@ -61,6 +63,8 @@ parser.add_argument("--curriculum-min-episodes", type=int, default=200,
                     help="minimum global episodes before an AoR bin can unlock")
 parser.add_argument("--learning-starts", type=int, default=400)
 parser.add_argument("--batch-size", type=int, default=256)
+parser.add_argument("--updates-per-transition", type=int, default=1,
+                    help="central SAC updates for each newly gathered transition")
 parser.add_argument("--seed", type=int, default=20260922)
 AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
@@ -80,15 +84,8 @@ def _broadcast_optimizer(optimizer, dist, rank: int) -> None:
         optimizer.load_state_dict(payload[0])
 
 
-def _average_gradients(module, dist, world_size: int) -> None:
-    for parameter in module.parameters():
-        if parameter.grad is not None:
-            dist.all_reduce(parameter.grad, op=dist.ReduceOp.SUM)
-            parameter.grad.div_(float(world_size))
-
-
-def _distributed_update(agent, dist, world_size: int) -> dict[str, float]:
-    """Perform one SAC update with data-parallel gradient averaging."""
+def _central_update(agent) -> dict[str, float]:
+    """Perform one SAC update on the central rank's global replay buffer."""
     import torch
     import torch.nn.functional as F
     from sac_networks import soft_update
@@ -107,7 +104,6 @@ def _distributed_update(agent, dist, world_size: int) -> dict[str, float]:
     critic_loss = F.smooth_l1_loss(q1, q_target) + F.smooth_l1_loss(q2, q_target)
     agent.critic_optimizer.zero_grad(set_to_none=True)
     critic_loss.backward()
-    _average_gradients(agent.critic, dist, world_size)
     agent.critic_optimizer.step()
 
     policy = agent.actor.sample(observations)
@@ -116,14 +112,11 @@ def _distributed_update(agent, dist, world_size: int) -> dict[str, float]:
     actor_loss = (agent.alpha.detach() * policy.log_prob - policy_q).mean()
     agent.actor_optimizer.zero_grad(set_to_none=True)
     actor_loss.backward()
-    _average_gradients(agent.actor, dist, world_size)
     agent.actor_optimizer.step()
 
     alpha_loss = -(agent.log_alpha * (policy.log_prob.detach() + agent.config.target_entropy)).mean()
     agent.alpha_optimizer.zero_grad(set_to_none=True)
     alpha_loss.backward()
-    dist.all_reduce(agent.log_alpha.grad, op=dist.ReduceOp.SUM)
-    agent.log_alpha.grad.div_(float(world_size))
     agent.alpha_optimizer.step()
 
     soft_update(agent.target_critic, agent.critic, agent.config.tau)
@@ -136,6 +129,13 @@ def _distributed_update(agent, dist, world_size: int) -> dict[str, float]:
         "mean_q1": float(q1.detach().mean().cpu()),
         "mean_q2": float(q2.detach().mean().cpu()),
     }
+
+
+def _gather_transitions(dist, rank: int, world_size: int, payload):
+    """Gather one rank's local transition batch on rank 0."""
+    gathered = [None] * world_size if rank == 0 else None
+    dist.gather_object(payload, gathered, dst=0)
+    return gathered
 
 
 def main() -> None:
@@ -151,6 +151,10 @@ def main() -> None:
         raise ValueError("curriculum minimum episodes must fit the positive error window")
     if args.num_envs <= 0:
         raise ValueError("--num-envs must be positive")
+    if args.updates_per_transition <= 0:
+        raise ValueError("--updates-per-transition must be positive")
+    if not math.isfinite(args.episode_length_s) or args.episode_length_s <= 0:
+        raise ValueError("--episode-length-s must be positive and finite")
 
     device = torch.device(args.device)
     if device.type != "cuda":
@@ -223,8 +227,29 @@ def main() -> None:
             curriculum_batch_index = 0
     curriculum_stage = max(0, min(3, curriculum_stage))
 
+    permutation_cache: dict[tuple[int, int, int], np.ndarray] = {}
+
+    def shuffled_bin_row(bin_index: int, occurrence: int, stage: int):
+        """Return a reproducible shuffled row from one AoR bin.
+
+        Rows are sampled without replacement within each deterministic
+        permutation cycle. The stage and cycle are part of the seed, so a
+        resumed run reproduces the same catalog sequence.
+        """
+        group = aor_bins[bin_index]
+        cycle, offset = divmod(int(occurrence), len(group))
+        key = (stage, bin_index, cycle)
+        permutation = permutation_cache.get(key)
+        if permutation is None:
+            seed_sequence = np.random.SeedSequence(
+                [int(args.seed), int(stage), int(bin_index), int(cycle)]
+            )
+            permutation = np.random.default_rng(seed_sequence).permutation(len(group))
+            permutation_cache[key] = permutation
+        return group[int(permutation[offset])]
+
     def curriculum_batch_rows(stage: int, batch_index: int):
-        """Return a globally balanced batch for the current curriculum."""
+        """Return a globally balanced, shuffled batch for the current stage."""
         unlocked = list(range(3, 3 - stage - 1, -1))
         total_slots = args.world_size * args.num_envs
         # With 16 global slots and three unlocked bins, one slot is left over.
@@ -246,14 +271,27 @@ def main() -> None:
                     for i in range(total_slots))
                 for rotation_index in range(remaining_batches)
             )
-            row_index = (prior_slots + offset) % len(aor_bins[bin_index])
-            local_rows.append(aor_bins[bin_index][row_index])
+            local_rows.append(
+                shuffled_bin_row(bin_index, prior_slots + offset, stage)
+            )
         return local_rows
 
     resume_cursor = torch.tensor([curriculum_stage, curriculum_batch_index], device=device)
     dist.broadcast(resume_cursor, src=0)
     curriculum_stage, curriculum_batch_index = map(int, resume_cursor.tolist())
     rows = curriculum_batch_rows(curriculum_stage, curriculum_batch_index)
+    estimated_loaded_masses_mg = []
+    for row in catalog:
+        overrides = row.to_env_overrides()
+        radius_m = float(overrides["particle_radius"])
+        particle_mass_kg = (
+            (4.0 / 3.0) * math.pi * radius_m ** 3
+            * float(overrides["density"])
+            * float(overrides["numerical_mass_scale"])
+        )
+        estimated_loaded_masses_mg.append(
+            particle_mass_kg * float(overrides["particle_count"]) * 1.0e6
+        )
     print(json.dumps({
         "event": "catalog_selection",
         "rank": args.rank,
@@ -266,9 +304,20 @@ def main() -> None:
         ],
         "worker_aor_deg": [round(row.angle_deg, 6) for row in rows],
         "worker_powder_ids": [row.candidate_key for row in rows],
+        "episode_length_s": args.episode_length_s,
+        "sampling": "balanced_without_replacement_per_bin_permutation",
+        "sampling_seed": args.seed,
+        "catalog_particle_count": sorted({int(row.particle_count) for row in catalog}),
+        "catalog_particle_diameter_mm": sorted({float(row.nominal_diameter_mm) for row in catalog}),
+        "catalog_density_kg_m3": sorted({float(row.density_kg_m3) for row in catalog}),
+        "estimated_loaded_mass_mg_range": [
+            min(estimated_loaded_masses_mg), max(estimated_loaded_masses_mg)
+        ],
     }), flush=True)
 
-    observation_dim = 7 if provider is None else ratio_observation_dim(args.latent_dim, True, True)
+    if provider is not None and args.latent_dim != 16:
+        raise ValueError("the current frozen perception interface requires latent_dim=16")
+    observation_dim = 7 if provider is None else ratio_observation_dim(args.latent_dim, False, True)
     agent = PowderSACAgent(
         SACConfig(
             observation_dim=observation_dim,
@@ -282,18 +331,18 @@ def main() -> None:
     )
     args.checkpoint.parent.mkdir(parents=True, exist_ok=True)
     args.log_dir.mkdir(parents=True, exist_ok=True)
-    rank_checkpoint = args.checkpoint.with_name(
-        f"{args.checkpoint.stem}.rank{args.rank}{args.checkpoint.suffix}"
-    )
     print(json.dumps({"event": "checkpoint_load_started", "rank": args.rank}), flush=True)
-    if rank_checkpoint.exists():
-        agent.load(rank_checkpoint, load_replay=True)
-    elif args.checkpoint.exists():
-        agent.load(args.checkpoint, load_replay=False)
+    if args.checkpoint.exists():
+        # Only rank 0 owns the global replay buffer. Other ranks load the
+        # network state and receive the authoritative counters below.
+        agent.load(args.checkpoint, load_replay=(args.rank == 0))
 
     print(json.dumps({"event": "checkpoint_load_complete", "rank": args.rank,
                       "local_environment_steps": agent.environment_steps,
                       "gradient_steps": agent.gradient_steps}), flush=True)
+    if args.rank != 0:
+        agent.environment_steps = 0
+        agent.gradient_steps = 0
     _broadcast_module(agent.scaler, dist)
     _broadcast_module(agent.actor, dist)
     _broadcast_module(agent.critic, dist)
@@ -322,12 +371,13 @@ def main() -> None:
         cfg.scene.num_envs = args.num_envs
         cfg.enable_ground_plane = False
         cfg.auto_prepare_resets = True
+        cfg.episode_length_s = args.episode_length_s
         cfg.powder_parameter_overrides_by_env = tuple(row.to_env_overrides() for row in batch_rows)
         batch_env = PowderWeighingDirectEnv(cfg)
         if provider is None:
-            batch_mu, batch_logvar, batch_counts = zero_latents(args.num_envs, 0)
+            batch_z, batch_counts = zero_latents(args.num_envs, 0)
         else:
-            batch_mu, batch_logvar, batch_counts = provider.batch(
+            batch_z, batch_counts = provider.batch(
                 [row.candidate_key for row in batch_rows]
             )
         raw, _ = batch_env.reset()
@@ -337,17 +387,17 @@ def main() -> None:
                               for i in range(args.num_envs)]
         else:
             batch_builders = [RatioObservationBuilder(
-                float(batch_legacy[i, 0]), args.latent_dim, True, True,
+                float(batch_legacy[i, 0]), args.latent_dim, False, True,
                 history_count=int(batch_counts[i])) for i in range(args.num_envs)]
         batch_observations = np.stack([
-            batch_builders[i](batch_legacy[i], batch_mu[i], batch_logvar[i], int(batch_counts[i]))
-            if provider is not None else batch_builders[i](batch_legacy[i], batch_mu[i])
+            batch_builders[i](batch_legacy[i], batch_z[i], history_count=int(batch_counts[i]))
+            if provider is not None else batch_builders[i](batch_legacy[i], batch_z[i])
             for i in range(args.num_envs)
         ])
-        return batch_env, batch_mu, batch_logvar, batch_counts, batch_builders, batch_observations
+        return batch_env, batch_z, batch_counts, batch_builders, batch_observations
 
     print(json.dumps({"event": "environment_build_started", "rank": args.rank}), flush=True)
-    env, latent_mu, latent_logvar, history_counts, builders, observations = build_batch(rows)
+    env, latent_z, history_counts, builders, observations = build_batch(rows)
     print(json.dumps({"event": "environment_build_complete", "rank": args.rank}), flush=True)
 
     log_path = args.log_dir / f"episodes_rank{args.rank}.jsonl"
@@ -359,8 +409,11 @@ def main() -> None:
         start_clock[0] = time.monotonic()
     dist.broadcast(start_clock, src=0)
     deadline = float(start_clock.item()) + max(0.01, args.duration_hours * 3600.0)
-    global_counter = torch.tensor(agent.environment_steps, device=device)
-    dist.all_reduce(global_counter, op=dist.ReduceOp.SUM)
+    global_counter = torch.tensor(
+        agent.environment_steps if args.rank == 0 else 0,
+        device=device,
+    )
+    dist.broadcast(global_counter, src=0)
     global_environment_steps = int(global_counter.item())
     next_checkpoint = time.monotonic() + max(1.0, args.checkpoint_minutes * 60.0)
     batch_finished = np.zeros(args.num_envs, dtype=bool)
@@ -423,8 +476,7 @@ def main() -> None:
                         }) + "\n")
                         metrics_log.flush()
                     if args.rank == 0:
-                        agent.save(args.checkpoint, include_replay=False)
-                    agent.save(rank_checkpoint, include_replay=True)
+                        agent.save(args.checkpoint, include_replay=True)
                     env.close()
                     curriculum_batch_index += 1
                     progress_path.write_text(json.dumps({
@@ -432,7 +484,7 @@ def main() -> None:
                         "curriculum_batch_index": curriculum_batch_index,
                     }), encoding="utf-8")
                     rows = curriculum_batch_rows(curriculum_stage, curriculum_batch_index)
-                    env, latent_mu, latent_logvar, history_counts, builders, observations = build_batch(rows)
+                    env, latent_z, history_counts, builders, observations = build_batch(rows)
                     batch_finished.fill(False)
                     metrics_log.write(json.dumps({
                         "event": "powder_batch_loaded",
@@ -498,30 +550,68 @@ def main() -> None:
                             builders[i] = RatioObservationBuilder(float(next_legacy[i, 0]), 0, False, False)
                         else:
                             builders[i] = RatioObservationBuilder(
-                                float(next_legacy[i, 0]), args.latent_dim, True, True,
+                                float(next_legacy[i, 0]), args.latent_dim, False, True,
                                 history_count=int(history_counts[i])
                             )
                     # A reset changes the initial-mass denominator. Rebuild the
                     # observation after replacing the builder so the first action
                     # of the new episode uses the new mass reference.
                     next_observations = np.stack([
-                        builders[i](next_legacy[i], latent_mu[i], latent_logvar[i], int(history_counts[i]))
-                        if provider is not None else builders[i](next_legacy[i], latent_mu[i])
+                        builders[i](next_legacy[i], latent_z[i], history_count=int(history_counts[i]))
+                        if provider is not None else builders[i](next_legacy[i], latent_z[i])
                         for i in range(args.num_envs)
                     ])
                     active = ~finished_before_step
-                    agent.replay.add_batch(observations[active], actions[active], rewards.detach().cpu().numpy()[active], next_observations[active], done[active])
-                    agent.environment_steps += int(active.sum())
-                    reward_window.extend(float(value) for value in rewards.detach().cpu().numpy()[active])
+                    reward_values = rewards.detach().cpu().numpy()
+                    # Save the transition before replacing the current state
+                    # with next_observations. Only rank 0 will append the
+                    # gathered transitions to the global replay buffer.
+                    transition_observations = observations[active].copy()
+                    transition_actions = actions[active].copy()
+                    transition_rewards = reward_values[active].copy()
+                    transition_next_observations = next_observations[active].copy()
+                    transition_done = done[active].copy()
                     observations = next_observations
 
-                global_counter = torch.tensor(agent.environment_steps, device=device)
-                dist.all_reduce(global_counter, op=dist.ReduceOp.SUM)
+                transition_payload = (
+                    transition_observations,
+                    transition_actions,
+                    transition_rewards,
+                    transition_next_observations,
+                    transition_done,
+                ) if not local_batch_done else (
+                    np.empty((0, observation_dim), dtype=np.float32),
+                    np.empty((0, 4), dtype=np.float32),
+                    np.empty((0,), dtype=np.float32),
+                    np.empty((0, observation_dim), dtype=np.float32),
+                    np.empty((0,), dtype=bool),
+                )
+                gathered = _gather_transitions(
+                    dist, args.rank, args.world_size, transition_payload
+                )
+                new_transition_count = 0
+                if args.rank == 0:
+                    for local_obs, local_actions, local_rewards, local_next, local_done in gathered:
+                        if len(local_obs) == 0:
+                            continue
+                        agent.replay.add_batch(
+                            local_obs, local_actions, local_rewards, local_next, local_done
+                        )
+                        agent.environment_steps += int(len(local_obs))
+                        new_transition_count += int(len(local_obs))
+                        reward_window.extend(float(value) for value in local_rewards)
+                global_counter = torch.tensor(
+                    agent.environment_steps if args.rank == 0 else 0,
+                    device=device,
+                )
+                dist.broadcast(global_counter, src=0)
                 global_environment_steps = int(global_counter.item())
-                ready_flag = torch.tensor(int(agent.ready_to_update()), device=device)
-                dist.all_reduce(ready_flag, op=dist.ReduceOp.MIN)
-                if bool(ready_flag.item()):
-                    update_metrics = _distributed_update(agent, dist, args.world_size)
+                updated = False
+                update_metrics = None
+                if args.rank == 0 and agent.ready_to_update() and new_transition_count > 0:
+                    for _ in range(new_transition_count * args.updates_per_transition):
+                        update_metrics = _central_update(agent)
+                    updated = True
                     if agent.gradient_steps - last_metrics_step >= args.metrics_interval:
                         metrics_log.write(json.dumps({
                             "event": "training_metrics",
@@ -536,22 +626,36 @@ def main() -> None:
                         metrics_log.flush()
                         last_metrics_step = agent.gradient_steps
 
+                update_flag = torch.tensor(int(updated), device=device)
+                dist.broadcast(update_flag, src=0)
+                if bool(update_flag.item()):
+                    _broadcast_module(agent.actor, dist)
+                    _broadcast_module(agent.critic, dist)
+                    _broadcast_module(agent.target_critic, dist)
+                    dist.broadcast(agent.log_alpha.data, src=0)
+                    gradient_counter = torch.tensor(
+                        agent.gradient_steps if args.rank == 0 else 0,
+                        device=device,
+                    )
+                    dist.broadcast(gradient_counter, src=0)
+                    agent.gradient_steps = int(gradient_counter.item())
+
                 checkpoint_flag = torch.tensor(int(time.monotonic() >= next_checkpoint), device=device)
                 dist.all_reduce(checkpoint_flag, op=dist.ReduceOp.MAX)
                 checkpoint_due = bool(checkpoint_flag.item())
-                if checkpoint_due and args.rank == 0:
-                    agent.save(args.checkpoint, include_replay=False)
                 if checkpoint_due:
-                    agent.save(rank_checkpoint, include_replay=True)
-                    progress_path.write_text(json.dumps({
-                        "curriculum_stage": curriculum_stage,
-                        "curriculum_batch_index": curriculum_batch_index,
-                    }), encoding="utf-8")
+                    if args.rank == 0:
+                        agent.save(args.checkpoint, include_replay=True)
+                        progress_path.write_text(json.dumps({
+                            "curriculum_stage": curriculum_stage,
+                            "curriculum_batch_index": curriculum_batch_index,
+                        }), encoding="utf-8")
                     next_checkpoint = time.monotonic() + max(1.0, args.checkpoint_minutes * 60.0)
         finally:
             if args.rank == 0:
-                agent.save(args.checkpoint, include_replay=False)
-            agent.save(rank_checkpoint, include_replay=True)
+                # The central learner checkpoint includes the single global
+                # replay buffer so a resumed run can continue learning.
+                agent.save(args.checkpoint, include_replay=True)
             progress_path.write_text(json.dumps({
                 "curriculum_stage": curriculum_stage,
                 "curriculum_batch_index": curriculum_batch_index,

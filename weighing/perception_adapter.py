@@ -1,29 +1,68 @@
-"""Load frozen perception latents for weighing episodes."""
+"""Load the frozen deterministic 16-D perception latent for weighing."""
 from __future__ import annotations
 
+from dataclasses import dataclass
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import torch
 
-from perception.inference import FrozenPerceptionEncoder, LatentResult
+from perception.aor_latent import AoRLatentEncoder
+
+
+@dataclass(frozen=True)
+class LatentResult:
+    """Episode-fixed deterministic latent returned to the weighing agent."""
+
+    z: np.ndarray
+    history_count: int
+    checkpoint_sha256: str
 
 
 class EpisodeLatentProvider:
-    """Map catalog powder ids to fixed endpoint-history latents.
+    """Map catalog powder ids to fixed endpoint-history latent vectors."""
 
-    Missing records are an explicit error.  A zero latent is only available
-    when the caller deliberately selects the no-perception baseline.
-    """
+    latent_dim = 16
+    max_history = 12
+    min_history = 6
 
-    def __init__(self, records: str | Path, checkpoint: str | Path | None = None,
-                 history_count: int = 5, device: str = "cpu"):
+    def __init__(
+        self,
+        records: str | Path,
+        checkpoint: str | Path,
+        history_count: int = 12,
+        device: str = "cpu",
+    ):
         self.records_path = Path(records)
         self.history_count = int(history_count)
-        if not 1 <= self.history_count <= 9:
-            raise ValueError("history_count must be in [1, 9]")
-        self.encoder = FrozenPerceptionEncoder(checkpoint, device=device)
+        if not self.min_history <= self.history_count <= self.max_history:
+            raise ValueError("history_count must be in [6, 12] for the current encoder")
+        self.checkpoint = Path(checkpoint)
+        if not self.checkpoint.is_file():
+            raise FileNotFoundError(f"perception checkpoint not found: {self.checkpoint}")
+        self.device = torch.device(device)
+        payload = torch.load(self.checkpoint, map_location=self.device, weights_only=False)
+        feature_dim = int(payload.get("feature_dim", 5))
+        latent_dim = int(payload.get("latent_dim", self.latent_dim))
+        if feature_dim != 5 or latent_dim != self.latent_dim:
+            raise ValueError(
+                "the weighing interface requires the current 5-input, 16-D "
+                f"perception checkpoint, got feature_dim={feature_dim}, latent_dim={latent_dim}"
+            )
+        aor_min = float(payload.get("aor_min_deg", 15.0))
+        aor_max = float(payload.get("aor_max_deg", 35.0))
+        self.encoder = AoRLatentEncoder(
+            feature_dim=feature_dim, hidden_dim=128, latent_dim=latent_dim,
+            aor_min_deg=aor_min, aor_max_deg=aor_max,
+        ).to(self.device)
+        self.encoder.load_state_dict(payload["model"])
+        self.encoder.eval()
+        for parameter in self.encoder.parameters():
+            parameter.requires_grad_(False)
+        self.checkpoint_sha256 = hashlib.sha256(self.checkpoint.read_bytes()).hexdigest()
         self.records: dict[str, dict[str, Any]] = {}
         with self.records_path.open(encoding="utf-8") as handle:
             for line in handle:
@@ -35,31 +74,90 @@ class EpisodeLatentProvider:
         if not self.records:
             raise ValueError(f"no powder records found in {self.records_path}")
 
+    @staticmethod
+    def _kind_index(value: object) -> int:
+        if isinstance(value, str):
+            name = value.strip().lower()
+            if name in {"incline", "tilt", "0"}:
+                return 0
+            if name in {"shake", "1"}:
+                return 1
+        index = int(value)
+        if index not in (0, 1):
+            raise ValueError(f"unsupported endpoint action kind: {value!r}")
+        return index
+
+    @staticmethod
+    def _speed(item: dict[str, Any]) -> float:
+        if "speed" in item:
+            value = float(item["speed"])
+        elif "speed_factor" in item:
+            value = (float(item["speed_factor"]) - 0.10) / 0.15
+        else:
+            value = (0.15 - 0.10) / 0.15
+        if not np.isfinite(value) or not 0.0 <= value <= 1.0:
+            raise ValueError(f"endpoint speed is outside [0, 1]: {value}")
+        return value
+
+    @classmethod
+    def _features(cls, probes: list[dict[str, Any]]) -> np.ndarray:
+        rows: list[list[float]] = []
+        for item in probes:
+            if item.get("valid", True) is False:
+                continue
+            kind = cls._kind_index(item.get("kind", item.get("probe_type", 0)))
+            amplitude = float(item["amplitude"])
+            before = float(item["mass_before_kg"])
+            after = float(item["mass_after_kg"])
+            if not np.isfinite(amplitude) or not 0.0 <= amplitude <= 1.0:
+                continue
+            if not np.isfinite(before) or not np.isfinite(after) or before <= 0.0 or after < 0.0:
+                continue
+            retention = after / before
+            if not np.isfinite(retention) or not 0.0 <= retention <= 1.001:
+                continue
+            rows.append([
+                float(kind == 0),
+                float(kind == 1),
+                amplitude,
+                cls._speed(item),
+                float(np.clip(retention, 0.0, 1.0)),
+            ])
+        if len(rows) < cls.min_history:
+            raise ValueError(f"need at least {cls.min_history} valid endpoint probes")
+        return np.asarray(rows, dtype=np.float32)
+
     def for_powder(self, powder_id: str) -> LatentResult:
         key = str(powder_id)
         if key not in self.records:
             raise KeyError(f"powder_id {key!r} is missing from {self.records_path}")
-        probes = self.records[key].get("probes", [])
-        valid = [p for p in probes if bool(p.get("valid", True))]
-        if len(valid) < self.history_count:
-            raise ValueError(
-                f"powder {key!r} has {len(valid)} valid probes, "
-                f"need {self.history_count}"
-            )
-        return self.encoder.encode(valid[:self.history_count])
+        features = self._features(self.records[key].get("probes", []))
+        features = features[: self.history_count]
+        padded = np.zeros((1, self.max_history, 5), dtype=np.float32)
+        mask = np.zeros((1, self.max_history), dtype=bool)
+        padded[0, : len(features)] = features
+        mask[0, : len(features)] = True
+        context = torch.from_numpy(padded).to(self.device)
+        valid = torch.from_numpy(mask).to(self.device)
+        with torch.inference_mode():
+            z = self.encoder.encode(context, valid)[0].cpu().numpy().astype(np.float32)
+        return LatentResult(
+            z=z,
+            history_count=len(features),
+            checkpoint_sha256=self.checkpoint_sha256,
+        )
 
     def batch(self, powder_ids: list[str]):
         results = [self.for_powder(key) for key in powder_ids]
         return (
-            np.stack([item.mu for item in results]).astype(np.float32),
-            np.stack([item.logvar for item in results]).astype(np.float32),
+            np.stack([item.z for item in results]).astype(np.float32),
             np.asarray([item.history_count for item in results], dtype=np.int64),
         )
 
 
-def zero_latents(count: int, latent_dim: int = 8):
+def zero_latents(count: int, latent_dim: int = 16):
+    """Return the explicit no-perception ablation representation."""
     return (
-        np.zeros((count, latent_dim), dtype=np.float32),
         np.zeros((count, latent_dim), dtype=np.float32),
         np.zeros(count, dtype=np.int64),
     )
