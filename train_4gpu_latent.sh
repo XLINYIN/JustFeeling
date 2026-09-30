@@ -4,16 +4,16 @@ set -euo pipefail
 # Four Isaac samplers feed one rank-0 SAC learner. The learner owns the single
 # global replay buffer and broadcasts updated weights back to all samplers.
 # The policy receives the frozen deterministic 16-D perception latent and all
-# 2,000 endpoint-backed powders in the 15--35 degree catalog.
+# 3,500 endpoint-backed powders in the 15--50 degree catalog.
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PYTHON_BIN="${ISAACLAB_PYTHON:-/opt/miniconda3/envs/isaaclab3/bin/python}"
-DATA_ROOT="${DATA_ROOT:-/data/260010243/New_True_Powder_Weighting}"
+DATA_ROOT="${DATA_ROOT:-/data/260010243}"
 DURATION_HOURS="${DURATION_HOURS:-48}"
 EPISODE_LENGTH_S="${EPISODE_LENGTH_S:-50}"
-RUN_ROOT="${RUN_ROOT:-$ROOT_DIR/data/260010243/weighing_central_latent_4gpu_all2000_50s}"
+RUN_ROOT="${RUN_ROOT:-$ROOT_DIR/data/260010243/weighing_central_latent_4gpu_all3500_15_50_50s}"
 WORLD_SIZE=4
 NUM_ENVS="${NUM_ENVS:-4}"
-POWDER_COUNT=2000
+POWDER_COUNT=3500
 LEARNING_STARTS="${LEARNING_STARTS:-400}"
 BATCH_SIZE="${BATCH_SIZE:-256}"
 MASTER_ADDR="${MASTER_ADDR:-127.0.0.1}"
@@ -28,9 +28,9 @@ if command -v nvidia-smi >/dev/null 2>&1; then
   fi
 fi
 
-CATALOG="$ROOT_DIR/aor_training_d0p6mm_15_35deg.xlsx"
-PROBE_RECORDS="${PROBE_RECORDS:-$DATA_ROOT/data/260010243/endpoint_probes.jsonl}"
-PERCEPTION_CHECKPOINT="${PERCEPTION_CHECKPOINT:-$ROOT_DIR/data/260010243/perception_aor_latent_15_50_5views/aor_latent_latest.pt}"
+CATALOG="${CATALOG:-$DATA_ROOT/endpoint_probes_15_50_500x7_30_deduplicated/endpoint_powder_manifest_15_50_500_each.jsonl}"
+PROBE_RECORDS="${PROBE_RECORDS:-$DATA_ROOT/endpoint_probes_15_50_500x7_30_deduplicated/endpoint_probes_15_50_500x7_30_deduplicated.jsonl}"
+PERCEPTION_CHECKPOINT="${PERCEPTION_CHECKPOINT:-$ROOT_DIR/data/260010243/perception_aor_latent_15_50_5views_v2_h100_20260930/aor_latent_best.pt}"
 HISTORY_COUNT="${HISTORY_COUNT:-9}"
 CHECKPOINT="$RUN_ROOT/checkpoints/sac_shared.pt"
 
@@ -53,7 +53,7 @@ for rank in $(seq 0 $((WORLD_SIZE - 1))); do
       --catalog "$CATALOG" --probe-records "$PROBE_RECORDS" \
       --perception-checkpoint "$PERCEPTION_CHECKPOINT" \
       --history-count "$HISTORY_COUNT" --latent-dim 16 \
-      --min-aor 15 --max-aor 35 --powder-count "$POWDER_COUNT" \
+      --min-aor 15 --max-aor 50 --powder-count "$POWDER_COUNT" \
       --duration-hours "$DURATION_HOURS" --learning-starts "$LEARNING_STARTS" \
       --episode-length-s "$EPISODE_LENGTH_S" \
       --batch-size "$BATCH_SIZE" --updates-per-transition "$UPDATES_PER_TRANSITION" --checkpoint-minutes 10 \

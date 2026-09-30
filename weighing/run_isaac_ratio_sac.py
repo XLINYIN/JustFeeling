@@ -18,7 +18,10 @@ from sac_agent import PowderSACAgent, SACConfig
 
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--catalog", type=Path, default=ROOT / "aor_training_d0p6mm_15_35deg.xlsx")
+DEFAULT_DATA_ROOT = Path("/data/260010243")
+DEFAULT_CATALOG = DEFAULT_DATA_ROOT / "endpoint_probes_15_50_500x7_30_deduplicated" / "endpoint_powder_manifest_15_50_500_each.jsonl"
+DEFAULT_PROBE_RECORDS = DEFAULT_DATA_ROOT / "endpoint_probes_15_50_500x7_30_deduplicated" / "endpoint_probes_15_50_500x7_30_deduplicated.jsonl"
+parser.add_argument("--catalog", type=Path, default=DEFAULT_CATALOG)
 parser.add_argument("--powder-index", type=int, default=0)
 parser.add_argument("--min-aor", type=float, default=None)
 parser.add_argument("--max-aor", type=float, default=None)
@@ -31,9 +34,9 @@ parser.add_argument("--macro-settle-time-s", type=float, default=1.0)
 parser.add_argument("--learning-starts", type=int, default=1200)
 parser.add_argument("--batch-size", type=int, default=256)
 parser.add_argument("--checkpoint", type=Path, default=Path("data/260010243/ratio_sac.pt"))
-parser.add_argument("--probe-records", type=Path, default=None)
+parser.add_argument("--probe-records", type=Path, default=DEFAULT_PROBE_RECORDS)
 parser.add_argument("--perception-checkpoint", type=Path,
-                    default=ROOT / "data" / "260010243" / "perception_aor_latent_15_50_5views" / "aor_latent_latest.pt")
+                    default=ROOT / "data" / "260010243" / "perception_aor_latent_15_50_5views_v2_h100_20260930" / "aor_latent_best.pt")
 parser.add_argument("--history-count", type=int, default=12)
 parser.add_argument("--no-perception", action="store_true",
                     help="explicit ablation using zero latent and no history count")

@@ -33,21 +33,24 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--rank", type=int, required=True)
 parser.add_argument("--world-size", type=int, default=4)
 parser.add_argument("--num-envs", type=int, default=4)
-parser.add_argument("--catalog", type=Path, default=ROOT / "aor_training_d0p6mm_15_35deg.xlsx")
+DEFAULT_DATA_ROOT = Path("/data/260010243")
+DEFAULT_CATALOG = DEFAULT_DATA_ROOT / "endpoint_probes_15_50_500x7_30_deduplicated" / "endpoint_powder_manifest_15_50_500_each.jsonl"
+DEFAULT_PROBE_RECORDS = DEFAULT_DATA_ROOT / "endpoint_probes_15_50_500x7_30_deduplicated" / "endpoint_probes_15_50_500x7_30_deduplicated.jsonl"
+DEFAULT_PERCEPTION_CHECKPOINT = ROOT / "data" / "260010243" / "perception_aor_latent_15_50_5views_v2_h100_20260930" / "aor_latent_best.pt"
+parser.add_argument("--catalog", type=Path, default=DEFAULT_CATALOG)
 parser.add_argument("--min-aor", type=float, default=15.0)
-parser.add_argument("--max-aor", type=float, default=35.0)
-parser.add_argument("--powder-count", type=int, default=2000,
+parser.add_argument("--max-aor", type=float, default=50.0)
+parser.add_argument("--powder-count", type=int, default=3500,
                     help="must equal the endpoint-backed catalog size")
 parser.add_argument("--powder-batch-size", type=int, default=4,
                     help="new powder rows loaded per environment batch")
 parser.add_argument("--duration-hours", type=float, default=48.0)
 parser.add_argument("--episode-length-s", type=float, default=50.0,
                     help="maximum simulated time for one weighing episode")
-parser.add_argument("--checkpoint", type=Path, default=Path("data/260010243/weighing_latent_curriculum_4gpu_all2000_50s_random/checkpoints/sac_shared.pt"))
-parser.add_argument("--log-dir", type=Path, default=Path("data/260010243/weighing_latent_curriculum_4gpu_all2000_50s_random/logs"))
-parser.add_argument("--probe-records", type=Path, default=None)
-parser.add_argument("--perception-checkpoint", type=Path,
-                    default=ROOT / "data" / "260010243" / "perception_aor_latent_single_gpu_5x_5views" / "aor_latent_latest.pt")
+parser.add_argument("--checkpoint", type=Path, default=Path("data/260010243/weighing_central_latent_4gpu_all3500_15_50_50s/checkpoints/sac_shared.pt"))
+parser.add_argument("--log-dir", type=Path, default=Path("data/260010243/weighing_central_latent_4gpu_all3500_15_50_50s/logs"))
+parser.add_argument("--probe-records", type=Path, default=DEFAULT_PROBE_RECORDS)
+parser.add_argument("--perception-checkpoint", type=Path, default=DEFAULT_PERCEPTION_CHECKPOINT)
 parser.add_argument("--history-count", type=int, default=9)
 parser.add_argument("--no-perception", action="store_true",
                     help="explicit no-latent ablation")
@@ -199,12 +202,18 @@ def main() -> None:
         raise ValueError(
             f"--powder-count must equal endpoint-backed catalog size {endpoint_backed_catalog_rows}"
         )
-    aor_edges = (15.0, 20.0, 25.0, 30.0, 35.0)
+    bin_width = 5.0
+    bin_count = int(round((args.max_aor - args.min_aor) / bin_width))
+    if bin_count <= 0 or not math.isclose(
+        args.min_aor + bin_count * bin_width, args.max_aor, rel_tol=0.0, abs_tol=1.0e-6
+    ):
+        raise ValueError("the AoR range must contain complete 5-degree bins")
+    aor_edges = tuple(args.min_aor + index * bin_width for index in range(bin_count + 1))
     aor_bins = [
         [row for row in catalog
          if aor_edges[i] <= row.angle_deg < aor_edges[i + 1]
-         or (i == 3 and aor_edges[i] <= row.angle_deg <= aor_edges[i + 1])]
-        for i in range(4)
+         or (i == bin_count - 1 and aor_edges[i] <= row.angle_deg <= aor_edges[i + 1])]
+        for i in range(bin_count)
     ]
     if any(not group for group in aor_bins):
         raise ValueError("every 5-degree AoR curriculum bin must contain endpoint-backed rows")
@@ -225,7 +234,7 @@ def main() -> None:
         except (KeyError, TypeError, ValueError, json.JSONDecodeError):
             curriculum_stage = 0
             curriculum_batch_index = 0
-    curriculum_stage = max(0, min(3, curriculum_stage))
+    curriculum_stage = max(0, min(bin_count - 1, curriculum_stage))
 
     permutation_cache: dict[tuple[int, int, int], np.ndarray] = {}
 
@@ -250,11 +259,11 @@ def main() -> None:
 
     def curriculum_batch_rows(stage: int, batch_index: int):
         """Return a globally balanced, shuffled batch for the current stage."""
-        unlocked = list(range(3, 3 - stage - 1, -1))
+        highest_bin = len(aor_bins) - 1
+        unlocked = list(range(highest_bin, highest_bin - stage - 1, -1))
         total_slots = args.world_size * args.num_envs
-        # With 16 global slots and three unlocked bins, one slot is left over.
-        # Rotate that remainder so every bin receives the same count over a
-        # three-batch cycle instead of biasing the first bin.
+        # Rotate the remainder so every unlocked bin receives the same count
+        # over a complete cycle instead of biasing the first bin.
         rotation = batch_index % len(unlocked)
         slot_bins = [unlocked[(i + rotation) % len(unlocked)] for i in range(total_slots)]
         local_rows = []
@@ -300,7 +309,7 @@ def main() -> None:
         "curriculum_stage": curriculum_stage,
         "unlocked_aor_bins": [
             [aor_edges[i], aor_edges[i + 1]]
-            for i in range(3, 3 - curriculum_stage - 1, -1)
+            for i in range(len(aor_bins) - 1, len(aor_bins) - 1 - curriculum_stage - 1, -1)
         ],
         "worker_aor_deg": [round(row.angle_deg, 6) for row in rows],
         "worker_powder_ids": [row.candidate_key for row in rows],
@@ -456,7 +465,7 @@ def main() -> None:
                     global_error = float(local_stats[0].item() / max(local_stats[1].item(), 1.0))
                     if (
                         args.rank == 0
-                        and curriculum_stage < 3
+                        and curriculum_stage < len(aor_bins) - 1
                         and local_stats[1].item() >= args.curriculum_min_episodes
                         and global_error <= args.curriculum_threshold
                     ):

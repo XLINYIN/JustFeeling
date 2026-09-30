@@ -78,7 +78,7 @@ reject old incompatible observation dimensions during load.
 ## Full latent training and recovery
 
 `train_4gpu_latent.sh` runs the perception-aware experiment only. Its defaults
-cover all 2,000 endpoint-backed catalog rows in the 15--35 degree range, four
+cover all 3,500 endpoint-backed catalog rows in the 15--50 degree range, four
 environments per GPU, a 50-second weighing episode, and `learning_starts=400`.
 Each rank loads four powder rows at a time and rebuilds its Isaac environment
 after every local batch, so geometry parameters such as trimer fraction remain
@@ -93,12 +93,13 @@ and retained mass.
 
 ## AoR curriculum
 
-The default four-GPU launcher uses a four-stage curriculum over the endpoint
-catalog. Stage 0 samples only 30--35 degrees. At each synchronized powder
+The default launcher uses a seven-stage curriculum over the endpoint JSONL
+catalog. Stage 0 samples only 45--50 degrees. At each synchronized powder
 batch boundary, when the synchronized mean
 relative mass error over the latest 200 completed episodes is at most 5% (and
-at least 200 episodes have been observed), stage 1 adds 25--30 degrees. The
-same rule then unlocks 20--25 degrees and finally 15--20 degrees. Every
+at least 200 episodes have been observed), the next lower 5-degree bin is
+added. The same rule continues until all bins down to 15--20 degrees are
+unlocked. Every
 environment batch is globally balanced across the currently unlocked bins. If
 the 16 global environment slots cannot be divided exactly (the three-bin
 stage gives 6/5/5), the extra slot rotates between bins and the counts are
@@ -112,10 +113,10 @@ in `episodes_rankN.jsonl`; stage changes are recorded in
 `metrics_rankN.jsonl` as `curriculum_update` events.
 
 The launcher writes to the separate default run directory
-`data/260010243/weighing_central_latent_4gpu_all2000_50s`, so it does not mix
+`data/260010243/weighing_central_latent_4gpu_all3500_15_50_50s`, so it does not mix
 central-learner metrics or replay with the earlier all-range run. Override
 `RUN_ROOT` when resuming a specific central run.
 
 For eight GPUs, use `../train_8gpu_latent.sh`. It starts eight sampler ranks,
 keeps four environments per GPU, and writes to the separate
-`weighing_central_latent_8gpu_all2000_50s` directory.
+`weighing_central_latent_8gpu_all3500_15_50_50s` directory.

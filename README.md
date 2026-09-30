@@ -1,5 +1,7 @@
 # JustFeeling
 
+中文说明：[README.zh-CN.md](README.zh-CN.md)。AoR observation 对照版本位于 GitHub 分支 `aor-observation-backup`。
+
 粉末称量项目的三个独立资产：感知智能体、勺子和粉末环境、称量智能体。
 
 ```text
