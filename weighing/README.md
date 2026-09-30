@@ -93,13 +93,13 @@ and retained mass.
 
 ## AoR curriculum
 
-The default launcher uses a seven-stage curriculum over the endpoint JSONL
-catalog. Stage 0 samples only 45--50 degrees. At each synchronized powder
+The default launcher uses a four-stage curriculum over the endpoint JSONL
+catalog. Stage 0 samples only 30--35 degrees. At each synchronized powder
 batch boundary, when the synchronized mean
 relative mass error over the latest 200 completed episodes is at most 5% (and
-at least 200 episodes have been observed), the next lower 5-degree bin is
-added. The same rule continues until all bins down to 15--20 degrees are
-unlocked. Every
+at least 200 episodes have been observed), the next stage adds one adjacent
+5-degree bin on each side. Stage 1 covers 25--40, stage 2 covers 20--45, and
+stage 3 covers the full 15--50 degree range. Every
 environment batch is globally balanced across the currently unlocked bins. If
 the 16 global environment slots cannot be divided exactly (the three-bin
 stage gives 6/5/5), the extra slot rotates between bins and the counts are

@@ -39,6 +39,8 @@ Roll → Incline → Shake → restore → settle → task evaluation
 
 4 GPU 训练使用一个全局 ReplayBuffer 和 rank0 中央 learner。各 GPU 只负责 Isaac 环境采样，rank0 更新共享 SAC 网络并广播参数。
 
+课程学习从 30–35° 开始。平均相对质量误差在最近 200 个已完成回合内达到 5% 以内后，第二阶段加入 25–30° 和 35–40°，第三阶段加入 20–25° 和 40–45°，第四阶段加入 15–20° 和 45–50°。已解锁分档在每个全局环境批次中均衡采样。
+
 ## 当前数据和 checkpoint
 
 - 粉末参数：3500 组，AoR 15–50°，每个 5° 分档约 500 组。

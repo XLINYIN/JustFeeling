@@ -217,6 +217,24 @@ def main() -> None:
     ]
     if any(not group for group in aor_bins):
         raise ValueError("every 5-degree AoR curriculum bin must contain endpoint-backed rows")
+    anchor_low_deg = 30.0
+    anchor_bin = int(round((anchor_low_deg - args.min_aor) / bin_width))
+    if (
+        anchor_bin < 0
+        or anchor_bin >= len(aor_bins)
+        or not math.isclose(aor_edges[anchor_bin], anchor_low_deg, abs_tol=1.0e-6)
+        or not math.isclose(aor_edges[anchor_bin + 1], 35.0, abs_tol=1.0e-6)
+    ):
+        raise ValueError("the curriculum requires a complete 30-35 degree anchor bin")
+    max_curriculum_stage = max(anchor_bin, len(aor_bins) - 1 - anchor_bin)
+
+    def unlocked_bin_indices(stage: int) -> list[int]:
+        """Expand symmetrically from the 30--35 degree anchor bin."""
+        radius = max(0, min(int(stage), max_curriculum_stage))
+        return list(range(
+            max(0, anchor_bin - radius),
+            min(len(aor_bins) - 1, anchor_bin + radius) + 1,
+        ))
     if args.powder_batch_size != args.num_envs:
         raise ValueError("--powder-batch-size must equal --num-envs")
     shard = catalog[args.rank :: args.world_size]
@@ -234,7 +252,7 @@ def main() -> None:
         except (KeyError, TypeError, ValueError, json.JSONDecodeError):
             curriculum_stage = 0
             curriculum_batch_index = 0
-    curriculum_stage = max(0, min(bin_count - 1, curriculum_stage))
+    curriculum_stage = max(0, min(max_curriculum_stage, curriculum_stage))
 
     permutation_cache: dict[tuple[int, int, int], np.ndarray] = {}
 
@@ -259,8 +277,7 @@ def main() -> None:
 
     def curriculum_batch_rows(stage: int, batch_index: int):
         """Return a globally balanced, shuffled batch for the current stage."""
-        highest_bin = len(aor_bins) - 1
-        unlocked = list(range(highest_bin, highest_bin - stage - 1, -1))
+        unlocked = unlocked_bin_indices(stage)
         total_slots = args.world_size * args.num_envs
         # Rotate the remainder so every unlocked bin receives the same count
         # over a complete cycle instead of biasing the first bin.
@@ -309,7 +326,7 @@ def main() -> None:
         "curriculum_stage": curriculum_stage,
         "unlocked_aor_bins": [
             [aor_edges[i], aor_edges[i + 1]]
-            for i in range(len(aor_bins) - 1, len(aor_bins) - 1 - curriculum_stage - 1, -1)
+            for i in unlocked_bin_indices(curriculum_stage)
         ],
         "worker_aor_deg": [round(row.angle_deg, 6) for row in rows],
         "worker_powder_ids": [row.candidate_key for row in rows],
@@ -465,7 +482,7 @@ def main() -> None:
                     global_error = float(local_stats[0].item() / max(local_stats[1].item(), 1.0))
                     if (
                         args.rank == 0
-                        and curriculum_stage < len(aor_bins) - 1
+                        and curriculum_stage < max_curriculum_stage
                         and local_stats[1].item() >= args.curriculum_min_episodes
                         and global_error <= args.curriculum_threshold
                     ):
