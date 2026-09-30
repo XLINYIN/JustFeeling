@@ -47,6 +47,8 @@ class EpisodeLatentProvider:
         payload = torch.load(self.checkpoint, map_location=self.device, weights_only=False)
         feature_dim = int(payload.get("feature_dim", 5))
         latent_dim = int(payload.get("latent_dim", self.latent_dim))
+        hidden_dim = int(payload.get("hidden_dim", 128))
+        architecture = str(payload.get("architecture", "baseline"))
         if feature_dim != 5 or latent_dim != self.latent_dim:
             raise ValueError(
                 "the weighing interface requires the current 5-input, 16-D "
@@ -55,8 +57,9 @@ class EpisodeLatentProvider:
         aor_min = float(payload.get("aor_min_deg", 15.0))
         aor_max = float(payload.get("aor_max_deg", 35.0))
         self.encoder = AoRLatentEncoder(
-            feature_dim=feature_dim, hidden_dim=128, latent_dim=latent_dim,
+            feature_dim=feature_dim, hidden_dim=hidden_dim, latent_dim=latent_dim,
             aor_min_deg=aor_min, aor_max_deg=aor_max,
+            architecture=architecture,
         ).to(self.device)
         self.encoder.load_state_dict(payload["model"])
         self.encoder.eval()

@@ -251,6 +251,8 @@ def _save_checkpoint(path: Path, model, optimizer, epoch: int, args, train_rows,
         "epoch": epoch,
         "feature_dim": FEATURE_DIM,
         "latent_dim": args.latent_dim,
+        "hidden_dim": args.hidden_dim,
+        "architecture": args.architecture,
         "min_context": MIN_CONTEXT,
         "max_context": MAX_CONTEXT,
         "view_context_sampling": {
@@ -283,6 +285,11 @@ def main() -> None:
     parser.add_argument("--epochs", type=int, default=500)
     parser.add_argument("--batch-size", type=int, default=256)
     parser.add_argument("--hidden-dim", type=int, default=128)
+    parser.add_argument(
+        "--architecture",
+        choices=("baseline", "deep_set_attention_v2"),
+        default="baseline",
+    )
     parser.add_argument("--latent-dim", type=int, default=16)
     parser.add_argument("--consistency-weight", type=float, default=0.1)
     parser.add_argument("--test-fraction", type=float, default=0.2)
@@ -313,12 +320,18 @@ def main() -> None:
         args.latent_dim,
         aor_min_deg=MIN_AOR,
         aor_max_deg=MAX_AOR,
+        architecture=args.architecture,
     ).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay)
     start_epoch = 0
     if args.resume is not None:
         payload = torch.load(args.resume, map_location=device, weights_only=False)
-        if payload.get("feature_dim") != FEATURE_DIM or payload.get("latent_dim") != args.latent_dim:
+        if (
+            payload.get("feature_dim") != FEATURE_DIM
+            or payload.get("latent_dim") != args.latent_dim
+            or payload.get("architecture", "baseline") != args.architecture
+            or int(payload.get("hidden_dim", args.hidden_dim)) != args.hidden_dim
+        ):
             raise ValueError("resume checkpoint does not match the deterministic AoR interface")
         model.load_state_dict(payload["model"])
         optimizer.load_state_dict(payload["optimizer"])
@@ -333,6 +346,8 @@ def main() -> None:
             "test_powders": len(test_rows),
             "feature_dim": FEATURE_DIM,
             "latent_dim": args.latent_dim,
+            "hidden_dim": args.hidden_dim,
+            "architecture": args.architecture,
             "aor_range_deg": [MIN_AOR, MAX_AOR],
             "context_range": [MIN_CONTEXT, MAX_CONTEXT],
             "num_views": NUM_VIEWS,

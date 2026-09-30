@@ -22,6 +22,13 @@ degrees.
 The prepared deduplicated file contains 3,500 powder IDs, 500 powders in each
 of the seven 5-degree bins, and 30 endpoint probes per powder.
 
+Two encoder architectures are available. baseline uses a two-layer item
+encoder and masked mean pooling. deep_set_attention_v2 uses residual item
+blocks, masked mean pooling, masked max pooling, and learned attention pooling,
+then a wider set encoder. Both architectures return the same 16-dimensional
+latent interface and the same AoR head. V2 uses a hidden width of 256 and is
+the current recommended architecture.
+
 For every powder, training samples five independent unordered context subsets.
 Each subset contains a uniformly sampled integer number of rows from 6 through
 12, without replacement within that subset. Different subsets may overlap.
@@ -35,7 +42,8 @@ The training entry point is:
 python perception/train_aor_latent.py \
   --input data/260010243/endpoint_probes_15_50_500x7_30_deduplicated/endpoint_probes_15_50_500x7_30_deduplicated.jsonl \
   --output-dir data/260010243/perception_aor_latent_15_50_5views \
-  --latent-dim 16 --epochs 500
+  --architecture deep_set_attention_v2 --hidden-dim 256 \
+  --latent-dim 16 --epochs 1000
 ```
 
 On the four-GPU server, use `train_aor_latent_4gpu.sh`. The resulting
