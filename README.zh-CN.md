@@ -23,7 +23,7 @@
     → 连续 AoR 回归辅助监督
 ```
 
-当前 checkpoint 的训练范围是 AoR 15–50°，按粉末 ID 划分训练集和测试集，不使用验证集。推理时使用 15 条有效历史记录，模型仍支持 6–30 条。
+当前 checkpoint 的训练范围是 AoR 15–50°，按粉末 ID 划分训练集和测试集，不使用验证集。训练上下文随机使用 6–12 条；称量推理时固定使用前 15 条有效历史记录，模型接口支持 6–30 条。
 
 ## 称量 observation
 
@@ -55,6 +55,8 @@ Roll → Incline → Shake → restore → settle → task evaluation
 - 感知 checkpoint：`perception_aor_latent_15_50_5views_v2_h100_20260930/aor_latent_best.pt`。
 
 服务器默认数据根目录为 `/data/260010243`。训练脚本读取 `configs/latent_observation.json`，并将新称量 checkpoint 写入 `data/260010243/weighing_latent_observation_24d_1300`。
+
+三聚体由三个体积等效的小球组成，每个三聚体的总质量与一个普通粒子相同；密度和数值质量缩放只用于物理计算。
 
 ## 启动训练
 

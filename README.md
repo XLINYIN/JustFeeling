@@ -18,7 +18,7 @@ JustFeeling/
 当前重新训练方案使用一个 16 维确定性 latent：
 
 ```text
-无序 endpoint 历史（每个粉末采样 5 个子集，每个子集随机采样 6–12 条）
+无序 endpoint 历史（训练时每个粉末采样 5 个子集，每个子集随机采样 6–12 条）
   → DeepSets masked pooling
   → latent_z
   → 连续 AoR 回归辅助监督
@@ -30,6 +30,8 @@ JustFeeling/
 当前感知数据使用 15–50° 的连续 AoR 范围。五个子集共享同一个粉末的 AoR
 标签，并对十个子集对施加 latent 一致性损失；同一子集内部无放回采样，子集
 之间允许重叠。
+
+称量推理固定取该粉末前 15 条有效 endpoint 记录；这不会改变感知模型的训练协议。
 
 旧的 posterior/响应预测权重已经清除。新的感知训练入口为
 `perception/train_aor_latent.py`，四 GPU 启动脚本为
@@ -89,6 +91,27 @@ rank0 中央 learner 使用一个全局 ReplayBuffer 更新共享网络，再广
 
 所有实验配置唯一来自 `configs/latent_observation.json`：粉末粒子数固定为 1300，目标为初始质量的
 30%–70% 连续均匀采样，成功条件为相对 Target 误差不超过 5%，过冲终止。训练从 30–35° 开始，随后按 5° 档向两侧扩展到 15–50°。
+
+三聚体由三个体积等效的小球构成，每个三聚体的总质量与一个普通粒子相同；密度和数值质量缩放只用于物理计算。
+
+## 配置与启动
+
+可视化评估和训练都从同一个 JSON 配置读取，不再通过旧的命令行实验参数覆盖配置：
+
+```bash
+# 服务器目录
+cd /data/260010243/JustFeeling_ba6a524
+
+# 有头 Isaac Lab 可视化评估
+./run_visual_headful.sh
+
+# 自动使用当前可见的全部 GPU 训练
+./train_max_gpu.sh
+```
+
+单粉末评估时修改 `configs/latent_observation.json` 中的
+`run.powder_selection.index` 和 `run.episodes_per_powder`。训练恢复依赖 JSON 中的
+`training.checkpoint`，rank0 会恢复共享 replay buffer 和 SAC 优化器状态。
 
 ## 快速检查
 

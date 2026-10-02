@@ -3,6 +3,11 @@
 This package contains the target-mass task boundary and the SAC learner. It
 consumes the frozen perception latent through `perception_adapter.py`.
 
+The canonical trial configuration is `../configs/latent_observation.json`.
+The runner and distributed worker require this file; catalog, perception
+checkpoint, particle count, target distribution, reward, curriculum, and
+checkpoint paths are not duplicated in shell arguments.
+
 ## Observation contract
 
 The current perception-aware observation has 24 values:
@@ -75,14 +80,14 @@ reject old incompatible observation dimensions during load.
 `train_max_gpu.sh` runs the perception-aware experiment only. Its defaults
 cover the endpoint-backed catalog in the 15--50 degree range, eight
 environments per GPU, a 50-second weighing episode, and `learning_starts=400`.
-Each rank loads four powder rows at a time and rebuilds its Isaac environment
+Each rank loads eight powder rows at a time and rebuilds its Isaac environment
 after every local batch, so geometry parameters such as trimer fraction remain
 matched to the latent history.
 
 The shared checkpoint is `sac_shared.pt`; it is written by rank 0 and contains
 the global replay buffer, optimizer state, environment and gradient counters,
 and PyTorch RNG state. The workers synchronize before loading each new powder batch, so the
-AoR slots remain balanced across all four GPUs. `metrics_rankN.jsonl` records losses, replay size, rewards, and global
+AoR slots remain balanced across all ranks. `metrics_rankN.jsonl` records losses, replay size, rewards, and global
 steps; `episodes_rankN.jsonl` records success, overshoot, timeout, target mass,
 and retained mass.
 
