@@ -24,51 +24,16 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "weighing"))
 from powder_catalog import load_catalog
-from perception_adapter import EpisodeLatentProvider, zero_latents
-from ratio_observation import RatioObservationBuilder, ratio_observation_dim
+from experiment_config import load_experiment_config
+from perception_adapter import EpisodeLatentProvider
+from ratio_observation import RatioObservationBuilder, ratio_observation_dim, validate_observation
 from sac_agent import PowderSACAgent, SACConfig
 
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--rank", type=int, required=True)
-parser.add_argument("--world-size", type=int, default=4)
-parser.add_argument("--num-envs", type=int, default=4)
-DEFAULT_DATA_ROOT = Path("/data/260010243")
-DEFAULT_CATALOG = DEFAULT_DATA_ROOT / "endpoint_probes_15_50_500x7_30_deduplicated" / "endpoint_powder_manifest_15_50_500_each.jsonl"
-DEFAULT_PROBE_RECORDS = DEFAULT_DATA_ROOT / "endpoint_probes_15_50_500x7_30_deduplicated" / "endpoint_probes_15_50_500x7_30_deduplicated.jsonl"
-DEFAULT_PERCEPTION_CHECKPOINT = ROOT / "data" / "260010243" / "perception_aor_latent_15_50_5views_v2_h100_20260930" / "aor_latent_best.pt"
-parser.add_argument("--catalog", type=Path, default=DEFAULT_CATALOG)
-parser.add_argument("--min-aor", type=float, default=15.0)
-parser.add_argument("--max-aor", type=float, default=50.0)
-parser.add_argument("--powder-count", type=int, default=3500,
-                    help="must equal the endpoint-backed catalog size")
-parser.add_argument("--powder-batch-size", type=int, default=4,
-                    help="new powder rows loaded per environment batch")
-parser.add_argument("--duration-hours", type=float, default=48.0)
-parser.add_argument("--episode-length-s", type=float, default=50.0,
-                    help="maximum simulated time for one weighing episode")
-parser.add_argument("--checkpoint", type=Path, default=Path("data/260010243/weighing_central_latent_4gpu_all3500_15_50_50s/checkpoints/sac_shared.pt"))
-parser.add_argument("--log-dir", type=Path, default=Path("data/260010243/weighing_central_latent_4gpu_all3500_15_50_50s/logs"))
-parser.add_argument("--probe-records", type=Path, default=DEFAULT_PROBE_RECORDS)
-parser.add_argument("--perception-checkpoint", type=Path, default=DEFAULT_PERCEPTION_CHECKPOINT)
-parser.add_argument("--history-count", type=int, default=9)
-parser.add_argument("--no-perception", action="store_true",
-                    help="explicit no-latent ablation")
-parser.add_argument("--latent-dim", type=int, default=16)
-parser.add_argument("--checkpoint-minutes", type=float, default=10.0)
-parser.add_argument("--metrics-interval", type=int, default=100,
-                    help="gradient updates between metrics records")
-parser.add_argument("--curriculum-threshold", type=float, default=0.05,
-                    help="relative mass error required to unlock the next AoR bin")
-parser.add_argument("--curriculum-window", type=int, default=200,
-                    help="recent completed episodes used for curriculum decisions")
-parser.add_argument("--curriculum-min-episodes", type=int, default=200,
-                    help="minimum global episodes before an AoR bin can unlock")
-parser.add_argument("--learning-starts", type=int, default=400)
-parser.add_argument("--batch-size", type=int, default=256)
-parser.add_argument("--updates-per-transition", type=int, default=1,
-                    help="central SAC updates for each newly gathered transition")
-parser.add_argument("--seed", type=int, default=20260922)
+parser.add_argument("--world-size", type=int, required=True)
+parser.add_argument("--config", type=Path, required=True)
 AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
 app_launcher = AppLauncher(args)
@@ -148,6 +113,36 @@ def main() -> None:
     from weighing.task_environment import PowderWeighingTaskEnv as PowderWeighingDirectEnv
     from weighing.task_environment import PowderWeighingTaskEnvCfg as PowderWeighingEnvCfg
 
+    config = load_experiment_config(args.config)
+    aor_config = config["aor"]
+    target_config = config["target"]
+    reward_config = config["reward"]
+    curriculum_config = config["curriculum"]
+    training_config = config["training"]
+    args.catalog = Path(config["catalog"])
+    args.min_aor = float(aor_config["min_deg"])
+    args.max_aor = float(aor_config["max_deg"])
+    args.num_envs = int(config["distributed"]["num_envs_per_gpu"])
+    args.powder_batch_size = args.num_envs
+    args.powder_count = int(config["powder"]["particle_count"])
+    args.duration_hours = float(training_config["duration_hours"])
+    args.episode_length_s = float(training_config["episode_length_s"])
+    args.checkpoint = Path(training_config["checkpoint"])
+    args.log_dir = Path(training_config["log_dir"])
+    args.checkpoint_minutes = float(training_config["checkpoint_minutes"])
+    args.metrics_interval = int(training_config.get("metrics_interval", 100))
+    args.curriculum_threshold = float(curriculum_config["threshold"])
+    args.curriculum_window = int(curriculum_config["window"])
+    args.curriculum_min_episodes = int(curriculum_config["min_episodes"])
+    args.learning_starts = int(training_config["learning_starts"])
+    args.batch_size = int(training_config["batch_size"])
+    args.updates_per_transition = int(training_config["updates_per_transition"])
+    args.seed = int(config["seed"])
+    args.history_count = int(aor_config["history_count"])
+    args.probe_records = Path(config["probe_records"])
+    args.perception_checkpoint = Path(config["perception_checkpoint"])
+    args.particle_count_override = int(config["powder"]["particle_count"])
+
     if args.rank < 0 or args.rank >= args.world_size:
         raise ValueError("rank must be in [0, world_size)")
     if args.curriculum_window <= 0 or not 0 < args.curriculum_min_episodes <= args.curriculum_window:
@@ -183,25 +178,16 @@ def main() -> None:
         flush=True,
     )
 
-    if args.no_perception:
-        provider = None
-    else:
-        if args.probe_records is None:
-            raise ValueError("--probe-records is required unless --no-perception is set")
-        provider = EpisodeLatentProvider(
-            args.probe_records, args.perception_checkpoint,
-            history_count=args.history_count, device="cpu"
-        )
+    provider = EpisodeLatentProvider(
+        args.probe_records, args.perception_checkpoint,
+        history_count=args.history_count, device="cpu"
+    )
     catalog = load_catalog(args.catalog, min_aor_deg=args.min_aor, max_aor_deg=args.max_aor)
     if provider is not None:
         catalog = [row for row in catalog if row.candidate_key in provider.records]
         if not catalog:
             raise ValueError("the selected AoR range has no endpoint-backed powder rows")
     endpoint_backed_catalog_rows = len(catalog)
-    if args.powder_count != endpoint_backed_catalog_rows:
-        raise ValueError(
-            f"--powder-count must equal endpoint-backed catalog size {endpoint_backed_catalog_rows}"
-        )
     bin_width = 5.0
     bin_count = int(round((args.max_aor - args.min_aor) / bin_width))
     if bin_count <= 0 or not math.isclose(
@@ -217,13 +203,14 @@ def main() -> None:
     ]
     if any(not group for group in aor_bins):
         raise ValueError("every 5-degree AoR curriculum bin must contain endpoint-backed rows")
-    anchor_low_deg = 30.0
+    anchor_low_deg = float(curriculum_config["anchor_min_deg"])
+    anchor_high_deg = float(curriculum_config["anchor_max_deg"])
     anchor_bin = int(round((anchor_low_deg - args.min_aor) / bin_width))
     if (
         anchor_bin < 0
         or anchor_bin >= len(aor_bins)
         or not math.isclose(aor_edges[anchor_bin], anchor_low_deg, abs_tol=1.0e-6)
-        or not math.isclose(aor_edges[anchor_bin + 1], 35.0, abs_tol=1.0e-6)
+        or not math.isclose(aor_edges[anchor_bin + 1], anchor_high_deg, abs_tol=1.0e-6)
     ):
         raise ValueError("the curriculum requires a complete 30-35 degree anchor bin")
     max_curriculum_stage = max(anchor_bin, len(aor_bins) - 1 - anchor_bin)
@@ -280,7 +267,7 @@ def main() -> None:
         unlocked = unlocked_bin_indices(stage)
         total_slots = args.world_size * args.num_envs
         # Rotate the remainder so every unlocked bin receives the same count
-        # over a complete cycle instead of biasing the first bin.
+        # over a complete cycle instead of biasing one side of the range.
         rotation = batch_index % len(unlocked)
         slot_bins = [unlocked[(i + rotation) % len(unlocked)] for i in range(total_slots)]
         local_rows = []
@@ -309,6 +296,7 @@ def main() -> None:
     estimated_loaded_masses_mg = []
     for row in catalog:
         overrides = row.to_env_overrides()
+        overrides["particle_count"] = args.particle_count_override
         radius_m = float(overrides["particle_radius"])
         particle_mass_kg = (
             (4.0 / 3.0) * math.pi * radius_m ** 3
@@ -316,7 +304,7 @@ def main() -> None:
             * float(overrides["numerical_mass_scale"])
         )
         estimated_loaded_masses_mg.append(
-            particle_mass_kg * float(overrides["particle_count"]) * 1.0e6
+            particle_mass_kg * float(args.particle_count_override) * 1.0e6
         )
     print(json.dumps({
         "event": "catalog_selection",
@@ -333,7 +321,8 @@ def main() -> None:
         "episode_length_s": args.episode_length_s,
         "sampling": "balanced_without_replacement_per_bin_permutation",
         "sampling_seed": args.seed,
-        "catalog_particle_count": sorted({int(row.particle_count) for row in catalog}),
+        "simulator_particle_count": args.particle_count_override,
+        "catalog_particle_count_metadata": sorted({int(row.particle_count) for row in catalog}),
         "catalog_particle_diameter_mm": sorted({float(row.nominal_diameter_mm) for row in catalog}),
         "catalog_density_kg_m3": sorted({float(row.density_kg_m3) for row in catalog}),
         "estimated_loaded_mass_mg_range": [
@@ -341,9 +330,14 @@ def main() -> None:
         ],
     }), flush=True)
 
-    if provider is not None and args.latent_dim != 16:
-        raise ValueError("the current frozen perception interface requires latent_dim=16")
-    observation_dim = 7 if provider is None else ratio_observation_dim(args.latent_dim, False, True)
+    observation_dim = ratio_observation_dim(
+        latent_dim=16, include_logvar=False, include_history_count=True
+    )
+    if observation_dim != int(config["observation"]["dimension"]):
+        raise ValueError(
+            "latent observation schema mismatch: "
+            f"builder={observation_dim}, config={config['observation']['dimension']}"
+        )
     agent = PowderSACAgent(
         SACConfig(
             observation_dim=observation_dim,
@@ -353,7 +347,7 @@ def main() -> None:
             batch_size=args.batch_size,
         ),
         device=device,
-        seed=args.seed + args.rank,
+        seed=args.seed,
     )
     args.checkpoint.parent.mkdir(parents=True, exist_ok=True)
     args.log_dir.mkdir(parents=True, exist_ok=True)
@@ -398,29 +392,46 @@ def main() -> None:
         cfg.enable_ground_plane = False
         cfg.auto_prepare_resets = True
         cfg.episode_length_s = args.episode_length_s
-        cfg.powder_parameter_overrides_by_env = tuple(row.to_env_overrides() for row in batch_rows)
+        cfg.seed = args.seed
+        cfg.target_ratio_range = (
+            float(target_config["ratio_min"]),
+            float(target_config["ratio_max"]),
+        )
+        cfg.success_tolerance_ratio = float(target_config["success_tolerance"])
+        cfg.reward_mass_error_weight = float(reward_config["error_scale"])
+        cfg.reward_flatness_weight = 0.0
+        cfg.reward_success_bonus = float(reward_config["success_bonus"])
+        cfg.reward_overshoot_penalty = float(reward_config["overshoot_penalty"])
+        overrides = []
+        for row in batch_rows:
+            item = row.to_env_overrides()
+            item["particle_count"] = args.particle_count_override
+            overrides.append(item)
+        cfg.powder_parameter_overrides_by_env = tuple(overrides)
         batch_env = PowderWeighingDirectEnv(cfg)
-        if provider is None:
-            batch_z, batch_counts = zero_latents(args.num_envs, 0)
-        else:
-            batch_z, batch_counts = provider.batch(
-                [row.candidate_key for row in batch_rows]
-            )
+        latent_results = [provider.for_powder(row.candidate_key) for row in batch_rows]
+        batch_env.set_angle_of_repose_degrees(
+            [result.aor_deg for result in latent_results]
+        )
         raw, _ = batch_env.reset()
-        batch_legacy = raw["policy"].detach().cpu().numpy()
-        if provider is None:
-            batch_builders = [RatioObservationBuilder(float(batch_legacy[i, 0]), 0, False, False)
-                              for i in range(args.num_envs)]
-        else:
-            batch_builders = [RatioObservationBuilder(
-                float(batch_legacy[i, 0]), args.latent_dim, False, True,
-                history_count=int(batch_counts[i])) for i in range(args.num_envs)]
-        batch_observations = np.stack([
-            batch_builders[i](batch_legacy[i], batch_z[i], history_count=int(batch_counts[i]))
-            if provider is not None else batch_builders[i](batch_legacy[i], batch_z[i])
-            for i in range(args.num_envs)
-        ])
-        return batch_env, batch_z, batch_counts, batch_builders, batch_observations
+        raw_observations = raw["policy"].detach().cpu().numpy()
+        latent_z = np.stack([result.z for result in latent_results]).astype(np.float32)
+        history_counts = np.asarray(
+            [result.history_count for result in latent_results], dtype=np.int64
+        )
+        builders = [
+            RatioObservationBuilder(history_count=int(count))
+            for count in history_counts
+        ]
+        batch_observations = validate_observation(np.stack([
+            builders[index](
+                raw_observations[index],
+                latent_z[index],
+                history_count=int(history_counts[index]),
+            )
+            for index in range(args.num_envs)
+        ]))
+        return batch_env, latent_z, history_counts, builders, batch_observations
 
     print(json.dumps({"event": "environment_build_started", "rank": args.rank}), flush=True)
     env, latent_z, history_counts, builders, observations = build_batch(rows)
@@ -536,7 +547,15 @@ def main() -> None:
                     actions = agent.act(observations)
                     action_tensor = torch.as_tensor(actions, dtype=torch.float32, device=env.device)
                     next_raw, rewards, terminated, truncated, extras = env.step(action_tensor)
-                    next_legacy = next_raw["policy"].detach().cpu().numpy()
+                    next_raw_observations = next_raw["policy"].detach().cpu().numpy()
+                    next_observations = validate_observation(np.stack([
+                        builders[index](
+                            next_raw_observations[index],
+                            latent_z[index],
+                            history_count=int(history_counts[index]),
+                        )
+                        for index in range(args.num_envs)
+                    ]))
                     done = (terminated | truncated).detach().cpu().numpy().astype(bool)
 
                     outcome = extras.get("task_outcome")
@@ -571,22 +590,6 @@ def main() -> None:
                             log.write(json.dumps(record) + "\n")
                             log.flush()
 
-                    for i in np.flatnonzero(done):
-                        if provider is None:
-                            builders[i] = RatioObservationBuilder(float(next_legacy[i, 0]), 0, False, False)
-                        else:
-                            builders[i] = RatioObservationBuilder(
-                                float(next_legacy[i, 0]), args.latent_dim, False, True,
-                                history_count=int(history_counts[i])
-                            )
-                    # A reset changes the initial-mass denominator. Rebuild the
-                    # observation after replacing the builder so the first action
-                    # of the new episode uses the new mass reference.
-                    next_observations = np.stack([
-                        builders[i](next_legacy[i], latent_z[i], history_count=int(history_counts[i]))
-                        if provider is not None else builders[i](next_legacy[i], latent_z[i])
-                        for i in range(args.num_envs)
-                    ])
                     active = ~finished_before_step
                     reward_values = rewards.detach().cpu().numpy()
                     # Save the transition before replacing the current state

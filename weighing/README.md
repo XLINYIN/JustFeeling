@@ -8,25 +8,26 @@ consumes the frozen perception latent through `perception_adapter.py`.
 The current perception-aware observation has 24 values:
 
 ```text
-7 task values + 16 deterministic latent_z + history_count / 12
+7 task values + 16 deterministic latent_z + history_count / 15
 ```
 
 The seven task values are current mass / initial mass, target mass / initial
-mass, signed mass error / initial mass, and the four previous normalized action
-values. AoR and simulator particle state are excluded. `--no-perception`
-selects an explicit 7-value ablation; missing endpoint records never silently
-turn into a zero latent.
+mass, mass removed by the previous action / initial mass, and the four previous
+normalized action values. AoR and simulator particle state are excluded. The
+latent is computed once from 15 endpoint records before weighing and is fixed
+for the episode; missing endpoint records never silently turn into a zero latent.
 
 `EpisodeLatentProvider` loads the endpoint JSONL, validates the requested number
-of histories, and loads the frozen 16-D `aor_latent_latest.pt` checkpoint. It
+of histories, and loads the frozen 16-D `aor_latent_best.pt` checkpoint. It
 returns one deterministic latent per catalog powder and keeps it fixed across
 that weighing episode. The old posterior `mu/logvar` interface is no longer
 used by the current trainer.
 
 ## Task environment
 
-Each reset samples a target uniformly from **400–700 mg**. When target
-randomization is disabled, the default fixed target is **550 mg**.
+Each reset samples a target uniformly from **30%–70% of the measured initial
+mass**. Success requires `abs(final-target)/target <= 0.05`; overshoot is a
+terminal failure.
 
 ```python
 from weighing.task_environment import PowderWeighingTaskEnv, PowderWeighingTaskEnvCfg
@@ -40,11 +41,9 @@ values, and the environment executes the fixed macro protocol:
 Roll → Incline → Shake → restore → settle → task evaluation
 ```
 
-The powder block size remains controlled by the endpoint catalog. The current
-catalog uses 0.6 mm particles and 3,500 particles per row; the worker logs the
-catalog-controlled particle mass and estimated loaded mass at startup. This is
-kept fixed while comparing the 50-second timeout and randomized curriculum so
-that changes in training behavior remain attributable to those two changes.
+The endpoint catalog supplies powder geometry and AoR; the simulator uses 1,300
+particles for every powder. Density and numerical mass scale remain physics
+parameters, while absolute mass is not a policy/reward feature.
 
 ## Learner checks and runs
 
@@ -55,21 +54,17 @@ python weighing/train_ratio_sac.py --smoke --device cpu \
   --output /tmp/ratio_sac_perception_smoke.pt
 ```
 
-A real Isaac run must provide the probe records and uses the committed
-perception checkpoint by default:
+A real Isaac run reads the complete trial from one JSON file:
 
 ```bash
-$ISAACLAB_PYTHON weighing/run_isaac_ratio_sac.py \
-  --probe-records data/260010243/endpoint_probes_15_50_500x7_30_deduplicated/endpoint_probes_15_50_500x7_30_deduplicated.jsonl \
-  --history-count 12 --episodes 100
+bash run_visual_headful.sh
 ```
 
-The four-GPU launcher is `multi_gpu_parallel_worker.py`; four ranks collect
+The launcher is `multi_gpu_parallel_worker.py`; one rank per visible GPU collects
 transitions while rank 0 is the central learner. Rank 0 owns the only replay
 buffer, appends transitions gathered from all ranks, performs SAC updates, and
 broadcasts the updated actor, critics, entropy parameter, and gradient counter
-back to the samplers. It accepts the same
-`--probe-records`, `--perception-checkpoint`, and `--history-count` arguments.
+back to the samplers.
 The checkpoint includes the global replay buffer and optimizer state, so a
 restart resumes the central learner rather than creating four independent
 learning histories. Checkpoints include the observation/action schema and
@@ -77,8 +72,8 @@ reject old incompatible observation dimensions during load.
 
 ## Full latent training and recovery
 
-`train_4gpu_latent.sh` runs the perception-aware experiment only. Its defaults
-cover all 3,500 endpoint-backed catalog rows in the 15--50 degree range, four
+`train_max_gpu.sh` runs the perception-aware experiment only. Its defaults
+cover the endpoint-backed catalog in the 15--50 degree range, eight
 environments per GPU, a 50-second weighing episode, and `learning_starts=400`.
 Each rank loads four powder rows at a time and rebuilds its Isaac environment
 after every local batch, so geometry parameters such as trimer fraction remain
@@ -113,10 +108,6 @@ in `episodes_rankN.jsonl`; stage changes are recorded in
 `metrics_rankN.jsonl` as `curriculum_update` events.
 
 The launcher writes to the separate default run directory
-`data/260010243/weighing_central_latent_4gpu_all3500_15_50_50s`, so it does not mix
-central-learner metrics or replay with the earlier all-range run. Override
-`RUN_ROOT` when resuming a specific central run.
-
-For eight GPUs, use `../train_8gpu_latent.sh`. It starts eight sampler ranks,
-keeps four environments per GPU, and writes to the separate
-`weighing_central_latent_8gpu_all3500_15_50_50s` directory.
+`data/260010243/weighing_latent_observation_24d_1300`, so it does not mix
+central-learner metrics or replay with older runs. Override the JSON checkpoint
+and log paths when resuming a specific central run.

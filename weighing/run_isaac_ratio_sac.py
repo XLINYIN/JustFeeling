@@ -1,4 +1,4 @@
-"""Run ratio-observation SAC against the clean Isaac powder environment."""
+"""Run one or more latent-observation weighing episodes from one JSON config."""
 
 from __future__ import annotations
 
@@ -11,143 +11,187 @@ from isaaclab.app import AppLauncher
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from powder_catalog import load_catalog
+sys.path.insert(0, str(ROOT / "weighing"))
+from experiment_config import load_experiment_config
 from perception_adapter import EpisodeLatentProvider
-from ratio_observation import RatioObservationBuilder, ratio_observation_dim
+from powder_catalog import load_catalog
+from ratio_observation import (
+    RatioObservationBuilder,
+    ratio_observation_dim,
+    validate_observation,
+)
 from sac_agent import PowderSACAgent, SACConfig
 
 
 parser = argparse.ArgumentParser(description=__doc__)
-DEFAULT_DATA_ROOT = Path("/data/260010243")
-DEFAULT_CATALOG = DEFAULT_DATA_ROOT / "endpoint_probes_15_50_500x7_30_deduplicated" / "endpoint_powder_manifest_15_50_500_each.jsonl"
-DEFAULT_PROBE_RECORDS = DEFAULT_DATA_ROOT / "endpoint_probes_15_50_500x7_30_deduplicated" / "endpoint_probes_15_50_500x7_30_deduplicated.jsonl"
-parser.add_argument("--catalog", type=Path, default=DEFAULT_CATALOG)
-parser.add_argument("--powder-index", type=int, default=0)
-parser.add_argument("--min-aor", type=float, default=None)
-parser.add_argument("--max-aor", type=float, default=None)
-parser.add_argument("--powder-count", type=int, default=1)
-parser.add_argument("--episodes", type=int, default=100)
-parser.add_argument("--episodes-per-powder", type=int, default=None)
-parser.add_argument("--eval-only", action="store_true")
-parser.add_argument("--episode-length-s", type=float, default=50.0)
-parser.add_argument("--macro-settle-time-s", type=float, default=1.0)
-parser.add_argument("--learning-starts", type=int, default=1200)
-parser.add_argument("--batch-size", type=int, default=256)
-parser.add_argument("--checkpoint", type=Path, default=Path("data/260010243/ratio_sac.pt"))
-parser.add_argument("--probe-records", type=Path, default=DEFAULT_PROBE_RECORDS)
-parser.add_argument("--perception-checkpoint", type=Path,
-                    default=ROOT / "data" / "260010243" / "perception_aor_latent_15_50_5views_v2_h100_20260930" / "aor_latent_best.pt")
-parser.add_argument("--history-count", type=int, default=12)
-parser.add_argument("--no-perception", action="store_true",
-                    help="explicit ablation using zero latent and no history count")
-parser.add_argument("--latent-dim", type=int, default=16)
-parser.add_argument("--seed", type=int, default=20260921)
+parser.add_argument("--config", type=Path, required=True)
 AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
 app_launcher = AppLauncher(args)
 simulation_app = app_launcher.app
 
 
+def _selected_rows(catalog, selection: dict) -> list:
+    mode = str(selection.get("mode", "index")).lower()
+    if mode == "all":
+        return list(catalog)
+    if mode == "index":
+        index = int(selection.get("index", 0))
+        if index < 0 or index >= len(catalog):
+            raise IndexError(f"powder selection index {index} is outside catalog")
+        return [catalog[index]]
+    if mode == "indices":
+        indices = [int(value) for value in selection.get("indices", [])]
+        if not indices or any(index < 0 or index >= len(catalog) for index in indices):
+            raise ValueError("powder selection indices must refer to catalog rows")
+        return [catalog[index] for index in indices]
+    raise ValueError(f"unsupported powder selection mode: {mode!r}")
+
+
 def main() -> None:
     import numpy as np
     import torch
-    from weighing.task_environment import PowderWeighingTaskEnv as PowderWeighingDirectEnv
-    from weighing.task_environment import PowderWeighingTaskEnvCfg as PowderWeighingEnvCfg
+    from weighing.task_environment import PowderWeighingTaskEnv as Env
+    from weighing.task_environment import PowderWeighingTaskEnvCfg as EnvCfg
 
-    print(f"[RatioSAC] episodes={args.episodes} device={args.device} checkpoint={args.checkpoint}", flush=True)
-    if args.min_aor is None and args.max_aor is None:
-        catalog = load_catalog(args.catalog)
-        rows = [catalog[args.powder_index]]
-    else:
-        low = 15.0 if args.min_aor is None else args.min_aor
-        high = 35.0 if args.max_aor is None else args.max_aor
-        rows = load_catalog(args.catalog, min_aor_deg=low, max_aor_deg=high)
-        rows = rows[:args.powder_count]
-    episodes_per_powder = args.episodes if args.episodes_per_powder is None else max(1, args.episodes_per_powder)
-    print(f"[RatioSAC] selected_powders={len(rows)} episodes_per_powder={episodes_per_powder}", flush=True)
-    if args.no_perception:
-        provider = None
-        observation_dim = 7
-    else:
-        if args.probe_records is None:
-            raise ValueError("--probe-records is required unless --no-perception is set")
-        provider = EpisodeLatentProvider(
-            args.probe_records, args.perception_checkpoint,
-            history_count=args.history_count, device="cpu"
+    config = load_experiment_config(args.config)
+    aor_cfg = config["aor"]
+    target_cfg = config["target"]
+    reward_cfg = config["reward"]
+    training_cfg = config["training"]
+    run_cfg = config.get("run", {})
+    observation_dim = ratio_observation_dim(
+        latent_dim=16, include_logvar=False, include_history_count=True
+    )
+    configured_observation_dim = int(config["observation"]["dimension"])
+    if configured_observation_dim != observation_dim:
+        raise ValueError(
+            f"latent observation dimension mismatch: config={configured_observation_dim}, "
+            f"implementation={observation_dim}"
         )
-        if args.latent_dim != 16:
-            raise ValueError("the current frozen perception interface requires latent_dim=16")
-        observation_dim = ratio_observation_dim(args.latent_dim, False, True)
-    agent = PowderSACAgent(SACConfig(observation_dim=observation_dim, action_dim=4,
-                                     mass_reference_kg=1.0,
-                                     learning_starts=args.learning_starts,
-                                     batch_size=args.batch_size),
-                           device=args.device, seed=args.seed)
-    if args.checkpoint.exists():
-        agent.load(args.checkpoint, load_replay=True)
+    data_root = Path(config["data_root"])
+    catalog = load_catalog(
+        Path(config["catalog"]),
+        min_aor_deg=float(aor_cfg["min_deg"]),
+        max_aor_deg=float(aor_cfg["max_deg"]),
+    )
+    rows = _selected_rows(catalog, run_cfg.get("powder_selection", {"mode": "index", "index": 0}))
+    provider = EpisodeLatentProvider(
+        config["probe_records"],
+        config["perception_checkpoint"],
+        history_count=int(aor_cfg["history_count"]),
+        device="cpu",
+    )
+    episodes_per_powder = int(run_cfg.get("episodes_per_powder", 1))
+    if episodes_per_powder <= 0:
+        raise ValueError("run.episodes_per_powder must be positive")
+    checkpoint = Path(training_cfg["checkpoint"])
+    agent = PowderSACAgent(
+        SACConfig(
+            observation_dim=observation_dim,
+            action_dim=4,
+            mass_reference_kg=1.0,
+            learning_starts=int(training_cfg["learning_starts"]),
+            batch_size=int(training_cfg["batch_size"]),
+        ),
+        device=args.device,
+        seed=int(config["seed"]),
+    )
+    if checkpoint.is_file():
+        agent.load(checkpoint, load_replay=not bool(run_cfg.get("eval_only", True)))
+    print(json.dumps({
+        "event": "eval_start",
+        "config": config["config_path"],
+        "selected_powders": len(rows),
+        "episodes_per_powder": episodes_per_powder,
+        "observation_dim": observation_dim,
+        "aor_normalization": "(AoR-15)/35",
+        "particle_count": int(config["powder"]["particle_count"]),
+    }), flush=True)
     records = []
-    try:
-        for powder_no, row in enumerate(rows):
-            cfg = PowderWeighingEnvCfg()
-            cfg.scene.num_envs = 1
-            cfg.enable_ground_plane = False
-            cfg.episode_length_s = args.episode_length_s
-            cfg.macro_settle_time_s = args.macro_settle_time_s
-            cfg.powder_parameter_overrides_by_env = (row.to_env_overrides(),)
-            env = PowderWeighingDirectEnv(cfg)
-            if provider is None:
-                latent_z = history_counts = None
-            else:
-                latent_z, history_counts = provider.batch([row.candidate_key])
-            try:
-                for episode in range(episodes_per_powder):
-                    raw, _ = env.reset()
-                    legacy = raw["policy"][0].detach().cpu().numpy()
-                    if provider is None:
-                        builder = RatioObservationBuilder(float(legacy[0]), 0, False, False)
-                        obs = builder(legacy, np.zeros(0, dtype=np.float32))
-                    else:
-                        builder = RatioObservationBuilder(
-                            float(legacy[0]), args.latent_dim, False, True,
-                            history_count=int(history_counts[0])
+    for row in rows:
+        latent_result = provider.for_powder(row.candidate_key)
+        cfg = EnvCfg()
+        cfg.scene.num_envs = 1
+        cfg.enable_ground_plane = False
+        cfg.seed = int(config["seed"])
+        cfg.episode_length_s = float(training_cfg["episode_length_s"])
+        cfg.target_ratio_range = (
+            float(target_cfg["ratio_min"]), float(target_cfg["ratio_max"])
+        )
+        cfg.success_tolerance_ratio = float(target_cfg["success_tolerance"])
+        cfg.reward_mass_error_weight = float(reward_cfg["error_scale"])
+        cfg.reward_flatness_weight = 0.0
+        cfg.reward_success_bonus = float(reward_cfg["success_bonus"])
+        cfg.reward_overshoot_penalty = float(reward_cfg["overshoot_penalty"])
+        overrides = row.to_env_overrides()
+        overrides["particle_count"] = int(config["powder"]["particle_count"])
+        cfg.powder_parameter_overrides_by_env = (overrides,)
+        env = Env(cfg)
+        env.set_angle_of_repose_degrees(latent_result.aor_deg)
+        builder = RatioObservationBuilder(
+            history_count=latent_result.history_count,
+            latent_dim=16,
+            include_logvar=False,
+            include_history_count=True,
+        )
+        try:
+            for episode in range(episodes_per_powder):
+                raw, _ = env.reset()
+                observation = validate_observation(
+                    builder(
+                        raw["policy"][0].detach().cpu().numpy(),
+                        latent_result.z,
+                        history_count=latent_result.history_count,
+                    )
+                )
+                done = False
+                last_outcome = None
+                while not done:
+                    action = agent.act(
+                        observation,
+                        deterministic=bool(run_cfg.get("eval_only", True)),
+                    )
+                    action_tensor = torch.as_tensor(
+                        action, dtype=torch.float32, device=env.device
+                    ).reshape(1, 4)
+                    next_raw, rewards, terminated, truncated, extras = env.step(action_tensor)
+                    next_observation = validate_observation(
+                        builder(
+                            next_raw["policy"][0].detach().cpu().numpy(),
+                            latent_result.z,
+                            history_count=latent_result.history_count,
                         )
-                        obs = builder(legacy, latent_z[0], history_count=int(history_counts[0]))
-                    done = False
-                    last_outcome = None
-                    while not done:
-                        action = agent.act(obs, deterministic=args.eval_only)
-                        action_tensor = torch.as_tensor(action, dtype=torch.float32, device=env.device).reshape(1, 4)
-                        next_raw, rewards, terminated, truncated, extras = env.step(action_tensor)
-                        next_legacy = next_raw["policy"][0].detach().cpu().numpy()
-                        if provider is None:
-                            next_obs = builder(next_legacy, np.zeros(0, dtype=np.float32))
-                        else:
-                            next_obs = builder(next_legacy, latent_z[0], history_count=int(history_counts[0]))
-                        done = bool(terminated[0].item() or truncated[0].item())
-                        last_outcome = extras.get("task_outcome")
-                        if not args.eval_only:
-                            agent.replay.add(obs, action, float(rewards[0].item()), next_obs, done)
-                            agent.environment_steps += 1
-                            if agent.ready_to_update():
-                                agent.update()
-                        obs = next_obs
-                    outcome = None if last_outcome is None else {
-                        key: value[0] for key, value in last_outcome.items()
-                    }
-                    record = {"powder_id": row.candidate_key, "aor_deg": row.angle_deg,
-                              "episode": episode + 1, "outcome": outcome,
-                              "environment_steps": agent.environment_steps}
-                    records.append(record)
-                    print(json.dumps(record), flush=True)
-            finally:
-                env.close()
-            if not args.eval_only:
-                agent.save(args.checkpoint, include_replay=True)
-    finally:
-        if not args.eval_only:
-            agent.save(args.checkpoint, include_replay=True)
-        print(json.dumps({"completed": len(records), "checkpoint": str(args.checkpoint),
-                          "records": records}), flush=True)
+                    )
+                    done = bool(terminated[0].item() or truncated[0].item())
+                    last_outcome = extras.get("task_outcome")
+                    if not bool(run_cfg.get("eval_only", True)):
+                        agent.replay.add(
+                            observation, action, float(rewards[0].item()),
+                            next_observation, done
+                        )
+                        agent.environment_steps += 1
+                        if agent.ready_to_update():
+                            agent.update()
+                    observation = next_observation
+                outcome = None if last_outcome is None else {
+                    key: value[0] for key, value in last_outcome.items()
+                }
+                record = {
+                    "powder_id": row.candidate_key,
+                    "aor_deg": latent_result.aor_deg,
+                    "latent_history_count": latent_result.history_count,
+                    "episode": episode + 1,
+                    "outcome": outcome,
+                    "environment_steps": agent.environment_steps,
+                }
+                records.append(record)
+                print(json.dumps(record), flush=True)
+        finally:
+            env.close()
+    if not bool(run_cfg.get("eval_only", True)):
+        agent.save(checkpoint, include_replay=True)
+    print(json.dumps({"event": "eval_complete", "records": records}), flush=True)
 
 
 try:

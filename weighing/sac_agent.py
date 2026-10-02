@@ -25,7 +25,9 @@ class SACConfig:
     action_dim: int = 4
     actor_hidden_dims: tuple[int, ...] = (256, 256, 256)
     critic_hidden_dims: tuple[int, ...] = (256, 256)
-    mass_reference_kg: float = 1.0e-4
+    # Policy observations are already dimensionless [0, 1] values.  Keep this
+    # at one so the learner applies no second, cross-field normalization.
+    mass_reference_kg: float = 1.0
     gamma: float = 0.99
     tau: float = 0.005
     actor_learning_rate: float = 3.0e-4

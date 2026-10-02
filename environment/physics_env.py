@@ -255,15 +255,16 @@ class PowderWeighingEnvCfg(DirectRLEnvCfg):
 
     powder: PowderCfg = PowderCfg()
 
-    # The target is configured in kg, while the asymmetric tolerances are
-    # configured in mg for convenient command-line tuning.
+    # Target and reward configuration is supplied by the single experiment
+    # JSON.  The legacy kg/mg fields remain only for the preserved probe-side
+    # environment class; the weighing class uses these dimensionless values.
     target_mass_kg: float = 550.0e-6
-    # When enabled, each reset samples a new target in this range
-    # (expressed in the same simulated mass units as target_mass_kg).
     randomize_target_mass: bool = True
     target_mass_range_mg: tuple[float, float] = (400.0, 700.0)
     upper_tolerance_mass_mg: float = 20.0
     lower_tolerance_mass_mg: float = 20.0
+    target_ratio_range: tuple[float, float] = (0.30, 0.70)
+    success_tolerance_ratio: float = 0.05
 
     # Optional per-environment values assigned before rigid geometry is
     # authored.  The trainer uses this to keep each environment in one of the
@@ -271,7 +272,7 @@ class PowderWeighingEnvCfg(DirectRLEnvCfg):
     powder_parameter_overrides_by_env: tuple[dict[str, Any], ...] = ()
 
     reward_mass_error_weight: float = 1.0
-    reward_flatness_weight: float = 0.1
+    reward_flatness_weight: float = 0.0
     reward_flatness_reference_m: float = 0.001
     reward_success_bonus: float = 1.0
     reward_overshoot_penalty: float = 1.0
@@ -1528,19 +1529,18 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
         requested_envs = int(cfg.scene.num_envs)
         if requested_envs <= 0:
             raise ValueError("scene.num_envs must be positive")
-        target_low_mg, target_high_mg = map(
-            float, cfg.target_mass_range_mg
-        )
+        target_low, target_high = map(float, cfg.target_ratio_range)
         if (
-            not np.isfinite(target_low_mg)
-            or not np.isfinite(target_high_mg)
-            or target_low_mg <= 0.0
-            or target_high_mg < target_low_mg
+            not np.isfinite(target_low)
+            or not np.isfinite(target_high)
+            or not 0.0 < target_low < target_high < 1.0
         ):
             raise ValueError(
-                "target_mass_range_mg must be finite and satisfy "
-                "0 < low <= high"
+                "target_ratio_range must be finite and satisfy 0 < low < high < 1"
             )
+        tolerance = float(cfg.success_tolerance_ratio)
+        if not np.isfinite(tolerance) or not 0.0 < tolerance < 1.0:
+            raise ValueError("success_tolerance_ratio must be in (0, 1)")
 
         self._reward_function: RewardFunction | None = None
         self._material_randomization: dict[str, tuple[float, float]] = {}
@@ -1555,9 +1555,12 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
         self._cached_policy_observation: torch.Tensor | None = None
         self._previous_mass_on_spoon_kg: torch.Tensor | None = None
         self._previous_mass_valid: torch.Tensor | None = None
+        self._initial_mass_on_spoon_kg = np.zeros(
+            requested_envs, dtype=np.float64
+        )
         self._last_policy_action: torch.Tensor | None = None
         self._target_masses_kg = np.full(
-            requested_envs, float(cfg.target_mass_kg), dtype=np.float64
+            requested_envs, 0.0, dtype=np.float64
         )
         self._angle_of_repose_degrees = np.zeros(
             requested_envs, dtype=np.float64
@@ -2383,6 +2386,7 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
         self.episode_length_buf[ids] = 0
         self._last_metrics = None
         self._metrics_step = -1
+        self._initialize_episode_mass_and_target(ids)
         self._cached_policy_observation = None
         self._previous_mass_on_spoon_kg[ids] = 0.0
         self._previous_mass_valid[ids] = False
@@ -2637,6 +2641,13 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
             return {"policy": self._cached_policy_observation}
         metrics = self.get_powder_metrics()
         current_mass = metrics.mass_on_spoon_kg.reshape(self.num_envs)
+        initial_mass = torch.as_tensor(
+            self._initial_mass_on_spoon_kg,
+            dtype=torch.float32,
+            device=self.device,
+        )
+        valid_initial = initial_mass > 0.0
+        safe_initial_mass = initial_mass.clamp_min(1.0e-12)
         target_mass = torch.as_tensor(
             self._target_masses_kg,
             dtype=torch.float32,
@@ -2646,14 +2657,15 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
             mass_change = torch.zeros_like(current_mass)
         else:
             mass_change = (
-                current_mass - self._previous_mass_on_spoon_kg
-            ) / target_mass
+                self._previous_mass_on_spoon_kg - current_mass
+            ) / safe_initial_mass
             if self._previous_mass_valid is not None:
                 mass_change = torch.where(
                     self._previous_mass_valid,
                     mass_change,
                     torch.zeros_like(mass_change),
                 )
+            mass_change = mass_change.clamp_min(0.0)
         last_action = (
             self._last_policy_action
             if self._last_policy_action is not None
@@ -2664,14 +2676,14 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
             )
         )
         normalized_aor = torch.as_tensor(
-            self._angle_of_repose_degrees / 60.0,
+            (self._angle_of_repose_degrees - 15.0) / 35.0,
             dtype=torch.float32,
             device=self.device,
         )
         policy = torch.cat(
             (
-                current_mass[:, None],
-                target_mass[:, None],
+                (current_mass / safe_initial_mass)[:, None],
+                (target_mass / safe_initial_mass)[:, None],
                 mass_change[:, None],
                 normalized_aor[:, None],
                 last_action,
@@ -2682,6 +2694,11 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
             self._previous_mass_on_spoon_kg.copy_(current_mass)
         if self._previous_mass_valid is not None:
             self._previous_mass_valid.fill_(True)
+        policy = torch.where(
+            valid_initial[:, None],
+            policy,
+            torch.zeros_like(policy),
+        )
         self._cached_policy_observation = policy
         return {"policy": policy}
 
@@ -2710,21 +2727,21 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
         return reward
 
     def _compute_custom_reward(self, metrics: PowderMetrics) -> torch.Tensor:
+        initial_mass = torch.as_tensor(
+            self._initial_mass_on_spoon_kg,
+            dtype=torch.float32,
+            device=self.device,
+        ).clamp_min(1.0e-12)
         target_mass = torch.as_tensor(
             self._target_masses_kg,
             dtype=torch.float32,
             device=self.device,
         ).clamp_min(1.0e-12)
-        flatness_reference = max(
-            float(self.cfg.reward_flatness_reference_m), 1.0e-12
-        )
         mass_error = torch.abs(
-            metrics.mass_on_spoon_kg - target_mass
-        ) / target_mass
-        flatness_penalty = metrics.std_height_m / flatness_reference
+            metrics.mass_on_spoon_kg / initial_mass - target_mass / initial_mass
+        )
         return (
             -float(self.cfg.reward_mass_error_weight) * mass_error
-            - float(self.cfg.reward_flatness_weight) * flatness_penalty
             + float(self.cfg.reward_success_bonus) * self._success.float()
             - float(self.cfg.reward_overshoot_penalty) * self._overshoot.float()
         ).reshape(self.num_envs)
@@ -2743,16 +2760,17 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
         ):
             return zeros, zeros.clone()
         metrics = self.get_powder_metrics()
-        mass_mg = metrics.mass_on_spoon_kg * 1.0e6
-        target_mg = torch.as_tensor(
+        mass = metrics.mass_on_spoon_kg
+        target_mass = torch.as_tensor(
             self._target_masses_kg,
             dtype=torch.float32,
             device=self.device,
-        ) * 1.0e6
-        lower = target_mg - float(self.cfg.lower_tolerance_mass_mg)
-        upper = target_mg + float(self.cfg.upper_tolerance_mass_mg)
-        success = (mass_mg >= lower) & (mass_mg <= upper)
-        overshoot = mass_mg < lower
+        ).clamp_min(1.0e-12)
+        tolerance = float(self.cfg.success_tolerance_ratio)
+        lower = target_mass * (1.0 - tolerance)
+        upper = target_mass * (1.0 + tolerance)
+        success = (mass >= lower) & (mass <= upper)
+        overshoot = mass < lower
         self._success.copy_(success)
         self._overshoot.copy_(overshoot)
         timeout = self.episode_length_buf >= self.max_episode_length - 1
@@ -2769,16 +2787,27 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
         self._last_evaluated_timeout.copy_(timeout)
         return success | overshoot, timeout
 
+    def _initialize_episode_mass_and_target(self, env_ids: Sequence[int]) -> None:
+        """Measure M0 after reset preparation and sample one fixed target ratio."""
+
+        ids = list(env_ids)
+        if not ids:
+            return
+        metrics = self.get_powder_metrics(force_refresh=True)
+        initial = metrics.mass_on_spoon_kg.detach().cpu().numpy().astype(np.float64)
+        if not np.isfinite(initial[ids]).all() or np.any(initial[ids] <= 0.0):
+            raise RuntimeError("reset produced a non-positive initial powder mass")
+        self._initial_mass_on_spoon_kg[ids] = initial[ids]
+        low, high = map(float, self.cfg.target_ratio_range)
+        self._target_masses_kg[ids] = initial[ids] * self._rng.uniform(
+            low, high, size=len(ids)
+        )
+
     def _reset_idx(self, env_ids: Sequence[int] | torch.Tensor | None) -> None:
         super()._reset_idx(env_ids)
         ids = self._env_ids(env_ids)
-        if bool(self.cfg.randomize_target_mass):
-            low_mg, high_mg = map(float, self.cfg.target_mass_range_mg)
-            self._target_masses_kg[ids] = (
-                self._rng.uniform(low_mg, high_mg, size=len(ids)) * 1.0e-6
-            )
-        else:
-            self._target_masses_kg[ids] = float(self.cfg.target_mass_kg)
+        self._initial_mass_on_spoon_kg[ids] = 0.0
+        self._target_masses_kg[ids] = 0.0
         self._pending_initial_preparation[ids] = True
         self._randomize_powder_material(ids)
         base_position = np.asarray(
@@ -2854,7 +2883,7 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
         self._target_masses_kg[ids] = target_values
         if self._cached_policy_observation is not None:
             self._cached_policy_observation[ids, 1] = torch.as_tensor(
-                target_values,
+                target_values / np.maximum(self._initial_mass_on_spoon_kg[ids], 1.0e-12),
                 dtype=torch.float32,
                 device=self.device,
             )
@@ -2878,12 +2907,16 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
             angle_values = np.full(len(ids), angle_values.item())
         if angle_values.size != len(ids):
             raise ValueError("AoR count must be one or match env_ids")
-        if not np.isfinite(angle_values).all() or np.any(angle_values <= 0.0):
-            raise ValueError("AoR values must be positive and finite")
+        if (
+            not np.isfinite(angle_values).all()
+            or np.any(angle_values < 15.0)
+            or np.any(angle_values > 50.0)
+        ):
+            raise ValueError("AoR values must be finite and lie in [15, 50] degrees")
         self._angle_of_repose_degrees[ids] = angle_values
         if self._cached_policy_observation is not None:
             self._cached_policy_observation[ids, 3] = torch.as_tensor(
-                angle_values / 60.0,
+                (angle_values - 15.0) / 35.0,
                 dtype=torch.float32,
                 device=self.device,
             )
@@ -2896,28 +2929,13 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
     ) -> torch.Tensor:
         """Refresh reset rows after assigning new per-environment material."""
         ids = self._env_ids(env_ids)
-        metrics = self.get_powder_metrics(force_refresh=True)
-        if self._cached_policy_observation is None:
-            observation = torch.zeros(
-                (self.num_envs, 8),
-                dtype=torch.float32,
-                device=self.device,
-            )
-        else:
-            observation = self._cached_policy_observation.clone()
-        for env_id in ids:
-            mass = metrics.mass_on_spoon_kg[env_id]
-            observation[env_id, 0] = mass
-            observation[env_id, 1] = self._target_masses_kg[env_id]
-            observation[env_id, 2] = 0.0
-            observation[env_id, 3] = (
-                self._angle_of_repose_degrees[env_id] / 60.0
-            )
-            observation[env_id, 4:] = 0.0
-            self._previous_mass_on_spoon_kg[env_id] = mass
-            self._previous_mass_valid[env_id] = True
-        self._cached_policy_observation = observation
-        return observation
+        if np.any(self._initial_mass_on_spoon_kg[ids] <= 0.0):
+            self._initialize_episode_mass_and_target(ids)
+        self._cached_policy_observation = None
+        if self._previous_mass_on_spoon_kg is not None:
+            self._previous_mass_valid[ids] = False
+            self._last_policy_action[ids] = 0.0
+        return self._get_observations()["policy"]
 
     def get_powder_parameters(self, env_id: int | None = None) -> dict[str, Any]:
         if env_id is None:
@@ -3393,6 +3411,7 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
             raise RuntimeError("all probe macros must finish before weighing starts")
         self.episode_length_buf[ids] = 0
         self._cached_policy_observation = None
+        self._initialize_episode_mass_and_target(ids)
         self._previous_mass_on_spoon_kg[ids] = 0.0
         self._previous_mass_valid[ids] = False
         self._last_policy_action[ids] = 0.0

@@ -35,11 +35,11 @@ def _mlp(
 
 
 class ObservationScaler(nn.Module):
-    """Deterministically rescale the two kg-valued observation channels."""
+    """Identity scaler for the already-normalized observation contract."""
 
     def __init__(
         self,
-        mass_reference_kg: float = 1.0e-4,
+        mass_reference_kg: float = 1.0,
         observation_dim: int = 8,
     ):
         super().__init__()

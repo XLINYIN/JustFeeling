@@ -70,11 +70,13 @@ from weighing.task_environment import PowderWeighingTaskEnv, PowderWeighingTaskE
 ```text
 7 维称量状态
 + 16 维确定性 latent_z
++ 历史数量比例
 ```
 
-7 维称量状态包含当前质量比例、目标质量比例、质量误差和上一个动作的四个参数，
-不包含 AoR 和粒子内部状态。称量智能体将从头开始训练，使用冻结后的 16 维
-`latent_z`；旧的 `latent_mu/latent_logvar` checkpoint 不再兼容。
+7 维称量状态包含当前质量比例、目标质量比例、上一次动作导致的质量减少比例和上一个动作的四个归一化参数，
+不包含 AoR 和粒子内部状态。潜变量在每个粉末开始称量前由前 15 条有效 endpoint 记录计算一次，
+随后在整个 episode 内保持不变。最终 observation 为 24 维；latent 本身不做跨项目归一化，历史数量使用 `15` 归一化。
+旧的 `latent_mu/latent_logvar` checkpoint 不再兼容。
 
 SAC 动作仍为四维连续动作，环境执行固定流程：
 
@@ -82,8 +84,11 @@ SAC 动作仍为四维连续动作，环境执行固定流程：
 Roll → Incline → Shake → restore → settle → task evaluation
 ```
 
-称量任务和 SAC learner 已分离，四 GPU 版本由四个采样 rank 提供经验，
+称量任务和 SAC learner 已分离，多个 GPU 版本由多个采样 rank 提供经验，
 rank0 中央 learner 使用一个全局 ReplayBuffer 更新共享网络，再广播参数。
+
+所有实验配置唯一来自 `configs/latent_observation.json`：粉末粒子数固定为 1300，目标为初始质量的
+30%–70% 连续均匀采样，成功条件为相对 Target 误差不超过 5%，过冲终止。训练从 30–35° 开始，随后按 5° 档向两侧扩展到 15–50°。
 
 ## 快速检查
 
@@ -95,12 +100,10 @@ python weighing/train_ratio_sac.py --smoke --device cpu \
   --output /tmp/ratio_sac_perception_smoke.pt
 ```
 
-真实称量运行需要 endpoint 数据：
+真实称量运行需要 endpoint 数据；推荐使用单一配置入口：
 
 ```bash
-$ISAACLAB_PYTHON weighing/run_isaac_ratio_sac.py \
-  --probe-records data/260010243/endpoint_probes_15_50_500x7_30_deduplicated/endpoint_probes_15_50_500x7_30_deduplicated.jsonl \
-  --history-count 12 --episodes 100
+bash run_visual_headful.sh
 ```
 
 ## 当前边界

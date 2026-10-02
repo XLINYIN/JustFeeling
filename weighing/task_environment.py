@@ -8,7 +8,6 @@ without importing any weighing reward or termination logic.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from typing import Any
 
 import torch
@@ -34,57 +33,17 @@ class PowderWeighingTaskEnv(ParallelPowderWeighingDirectEnv):
     """Parallel weighing environment with no dependency on a SAC learner.
 
     The inherited action protocol is the fixed Roll → Incline → Shake →
-    restore macro.  ``step`` returns the task observation, reward, terminal
-    flags, and task outcome metadata.  A frozen perception model can be
-    attached by the trainer through :meth:`set_episode_latent`; the latent is
-    not used by the simulator and therefore does not leak simulator-side
-    powder parameters into the policy observation.
+    restore macro.  ``step`` returns the fixed eight-dimensional normalized
+    observation, reward, terminal flags, and task outcome metadata.  The
+    trainer assigns one frozen AoR degree value per powder before reset.
     """
 
     cfg: PowderWeighingTaskEnvCfg
 
-    def __init__(self, cfg: PowderWeighingTaskEnvCfg, *args: Any, **kwargs: Any):
-        self._episode_latent_z: torch.Tensor | None = None
-        super().__init__(cfg, *args, **kwargs)
-
-    def set_episode_latent(
-        self,
-        latent_z: torch.Tensor | Sequence[float],
-    ) -> None:
-        """Store an episode-fixed deterministic perception latent.
-
-        The environment deliberately does not concatenate this tensor into
-        its raw observation.  ``weighing.perception_adapter`` performs that
-        composition, making the latent interface explicit and testable.
-        """
-
-        z = torch.as_tensor(latent_z, dtype=torch.float32, device=self.device).reshape(-1)
-        if not torch.isfinite(z).all():
-            raise ValueError("latent_z must contain finite values")
-        self._episode_latent_z = z.detach().clone()
-
-    def clear_episode_latent(self) -> None:
-        self._episode_latent_z = None
-
-    @property
-    def episode_latent(self) -> torch.Tensor | None:
-        """Return the frozen deterministic latent for the current episode."""
-
-        return self._episode_latent_z
-
     def get_task_observation(self) -> torch.Tensor:
-        """Return target/mass/action channels without legacy AoR.
+        """Return the complete normalized eight-dimensional observation."""
 
-        The raw inherited policy observation remains eight dimensional for
-        compatibility with old checkpoint runners.  New perception-aware
-        trainers should use this seven dimensional task view and append the
-        latent with ``weighing.perception_adapter``.
-        """
-
-        raw = self._get_observations()["policy"]
-        if raw.shape[-1] != 8:
-            raise RuntimeError(f"unexpected raw task observation: {raw.shape}")
-        return torch.cat((raw[:, 0:3], raw[:, 4:8]), dim=-1)
+        return self._get_observations()["policy"]
 
 
 __all__ = ["PowderWeighingTaskEnv", "PowderWeighingTaskEnvCfg"]

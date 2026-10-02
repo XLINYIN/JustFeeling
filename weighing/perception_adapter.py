@@ -1,4 +1,5 @@
 """Load the frozen deterministic 16-D perception latent for weighing."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -13,60 +14,77 @@ import torch
 from perception.aor_latent import AoRLatentEncoder
 
 
+AOR_MIN_DEG = 15.0
+AOR_MAX_DEG = 50.0
+
+
 @dataclass(frozen=True)
 class LatentResult:
-    """Episode-fixed deterministic latent returned to the weighing agent."""
+    """Episode-fixed deterministic perception latent."""
 
     z: np.ndarray
+    aor_deg: float
     history_count: int
     checkpoint_sha256: str
 
 
 class EpisodeLatentProvider:
-    """Map catalog powder ids to fixed endpoint-history latent vectors."""
+    """Map powder ids to a frozen 16-D latent from endpoint histories."""
 
     latent_dim = 16
-    max_history = 12
+    max_history = 30
     min_history = 6
 
     def __init__(
         self,
         records: str | Path,
         checkpoint: str | Path,
-        history_count: int = 12,
+        history_count: int = 15,
         device: str = "cpu",
     ):
         self.records_path = Path(records)
         self.history_count = int(history_count)
         if not self.min_history <= self.history_count <= self.max_history:
-            raise ValueError("history_count must be in [6, 12] for the current encoder")
+            raise ValueError("history_count must be in [6, 30] for the endpoint catalog")
         self.checkpoint = Path(checkpoint)
         if not self.checkpoint.is_file():
             raise FileNotFoundError(f"perception checkpoint not found: {self.checkpoint}")
         self.device = torch.device(device)
-        payload = torch.load(self.checkpoint, map_location=self.device, weights_only=False)
+        payload = torch.load(
+            self.checkpoint, map_location=self.device, weights_only=False
+        )
         feature_dim = int(payload.get("feature_dim", 5))
         latent_dim = int(payload.get("latent_dim", self.latent_dim))
-        hidden_dim = int(payload.get("hidden_dim", 128))
-        architecture = str(payload.get("architecture", "baseline"))
         if feature_dim != 5 or latent_dim != self.latent_dim:
             raise ValueError(
-                "the weighing interface requires the current 5-input, 16-D "
-                f"perception checkpoint, got feature_dim={feature_dim}, latent_dim={latent_dim}"
+                "the latent weighing interface requires feature_dim=5 and latent_dim=16, "
+                f"got feature_dim={feature_dim}, latent_dim={latent_dim}"
             )
-        aor_min = float(payload.get("aor_min_deg", 15.0))
-        aor_max = float(payload.get("aor_max_deg", 35.0))
+        payload_min = payload.get("aor_min_deg")
+        payload_max = payload.get("aor_max_deg")
+        if payload_min is not None and not np.isclose(float(payload_min), AOR_MIN_DEG):
+            raise ValueError("perception checkpoint AoR minimum must be 15 degrees")
+        if payload_max is not None and not np.isclose(float(payload_max), AOR_MAX_DEG):
+            raise ValueError("perception checkpoint AoR maximum must be 50 degrees")
+        hidden_dim = int(payload.get("hidden_dim", 128))
+        architecture = str(payload.get("architecture", "baseline"))
         self.encoder = AoRLatentEncoder(
-            feature_dim=feature_dim, hidden_dim=hidden_dim, latent_dim=latent_dim,
-            aor_min_deg=aor_min, aor_max_deg=aor_max,
+            feature_dim=feature_dim,
+            hidden_dim=hidden_dim,
+            latent_dim=latent_dim,
+            aor_min_deg=AOR_MIN_DEG,
+            aor_max_deg=AOR_MAX_DEG,
             architecture=architecture,
         ).to(self.device)
         self.encoder.load_state_dict(payload["model"])
         self.encoder.eval()
         for parameter in self.encoder.parameters():
             parameter.requires_grad_(False)
-        self.checkpoint_sha256 = hashlib.sha256(self.checkpoint.read_bytes()).hexdigest()
+        self.checkpoint_sha256 = hashlib.sha256(
+            self.checkpoint.read_bytes()
+        ).hexdigest()
         self.records: dict[str, dict[str, Any]] = {}
+        self._results: dict[str, LatentResult] = {}
         with self.records_path.open(encoding="utf-8") as handle:
             for line in handle:
                 if line.strip():
@@ -108,13 +126,19 @@ class EpisodeLatentProvider:
         for item in probes:
             if item.get("valid", True) is False:
                 continue
-            kind = cls._kind_index(item.get("kind", item.get("probe_type", 0)))
-            amplitude = float(item["amplitude"])
-            before = float(item["mass_before_kg"])
-            after = float(item["mass_after_kg"])
+            try:
+                kind = cls._kind_index(item.get("kind", item.get("probe_type", 0)))
+                amplitude = float(item["amplitude"])
+                before = float(item["mass_before_kg"])
+                after = float(item["mass_after_kg"])
+                speed = cls._speed(item)
+            except (KeyError, TypeError, ValueError, ZeroDivisionError):
+                continue
             if not np.isfinite(amplitude) or not 0.0 <= amplitude <= 1.0:
                 continue
-            if not np.isfinite(before) or not np.isfinite(after) or before <= 0.0 or after < 0.0:
+            if not np.isfinite(before) or not np.isfinite(after):
+                continue
+            if before <= 0.0 or after < 0.0:
                 continue
             retention = after / before
             if not np.isfinite(retention) or not 0.0 <= retention <= 1.001:
@@ -123,7 +147,7 @@ class EpisodeLatentProvider:
                 float(kind == 0),
                 float(kind == 1),
                 amplitude,
-                cls._speed(item),
+                speed,
                 float(np.clip(retention, 0.0, 1.0)),
             ])
         if len(rows) < cls.min_history:
@@ -132,6 +156,9 @@ class EpisodeLatentProvider:
 
     def for_powder(self, powder_id: str) -> LatentResult:
         key = str(powder_id)
+        cached = self._results.get(key)
+        if cached is not None:
+            return cached
         if key not in self.records:
             raise KeyError(f"powder_id {key!r} is missing from {self.records_path}")
         features = self._features(self.records[key].get("probes", []))
@@ -143,12 +170,15 @@ class EpisodeLatentProvider:
         context = torch.from_numpy(padded).to(self.device)
         valid = torch.from_numpy(mask).to(self.device)
         with torch.inference_mode():
-            z = self.encoder.encode(context, valid)[0].cpu().numpy().astype(np.float32)
-        return LatentResult(
-            z=z,
+            latent, predicted_aor = self.encoder(context, valid)
+        result = LatentResult(
+            z=latent[0].cpu().numpy().astype(np.float32),
+            aor_deg=float(predicted_aor[0].cpu()),
             history_count=len(features),
             checkpoint_sha256=self.checkpoint_sha256,
         )
+        self._results[key] = result
+        return result
 
     def batch(self, powder_ids: list[str]):
         results = [self.for_powder(key) for key in powder_ids]
@@ -159,7 +189,8 @@ class EpisodeLatentProvider:
 
 
 def zero_latents(count: int, latent_dim: int = 16):
-    """Return the explicit no-perception ablation representation."""
+    """Return an explicit zero latent for a no-perception ablation."""
+
     return (
         np.zeros((count, latent_dim), dtype=np.float32),
         np.zeros(count, dtype=np.int64),
