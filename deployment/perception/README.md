@@ -3,6 +3,10 @@
 入口：`predict_endpoint.py`；模型定义：`aor_latent.py`。
 仅依赖 Python 和 PyTorch，无需 Isaac、仿真环境或训练脚本。
 
+随机实机试探动作由 `random_probe_generator.py` 生成。它只输出动作规格，
+不会直接控制设备；控制器应在每个动作前重新装填粉末，并在复位前读取
+`m_after`。
+
 ## 部署文件
 
 复制以下文件到目标电脑，保持相对目录：
@@ -10,6 +14,7 @@
 ```text
 deployment/perception/
   predict_endpoint.py
+  random_probe_generator.py
   aor_latent.py
   endpoint_real_example.json
   aor_latent_v2_best.pt
@@ -20,6 +25,31 @@ checkpoint。加载时自动读取网络结构、隐藏层宽度、
 AoR 范围和历史数量范围，不需要手动重建网络。
 
 ## 命令行
+
+生成 10 个随机动作：
+
+```bash
+python deployment/perception/random_probe_generator.py \
+  --count 10 --seed 20261004 --output probe_actions.json
+```
+
+只生成 Incline 或 Shake：
+
+```bash
+python deployment/perception/random_probe_generator.py --count 5 --kind incline
+python deployment/perception/random_probe_generator.py --count 5 --kind shake
+```
+
+每条动作包含物理值和模型输入所需的归一化值：
+
+```text
+Incline: 0–30 degrees, speed_factor=0.15
+Shake:   2–15 mm, speed_factor=0.10–0.25
+```
+
+`amplitude` 和 `speed` 是传给感知模型的归一化值；实机控制器应使用
+`amplitude_deg` / `amplitude_mm` 与 `speed_factor`。动作输出中的
+`requires_refill` 和 `measure_mass_after_before_reset` 是执行协议提示。
 
 在 JustFeeling 目录运行（默认 CPU）：
 
