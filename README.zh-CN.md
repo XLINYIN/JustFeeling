@@ -66,6 +66,19 @@ bash train_max_gpu.sh
 
 默认配置为每张 GPU 8 个环境、`learning_starts=400`、50 秒单回合时限、每个新 transition 执行一次 SAC 更新。新的 24 维 observation checkpoint 与旧 latent checkpoint 不混用。
 
+## 已完成训练结果与分析
+
+完整的四 GPU 训练结果见 [`TRAINING_RESULT.md`](TRAINING_RESULT.md) 和
+`data/260010243/weighing_latent_observation_24d_1300/`。训练使用每张 GPU 8 个环境（共 32 个），共记录
+6,517 个 episode，最终停留在第 3 阶段（`15–50°`）。最终 replay buffer 包含 14,569 条 transition，
+最终权重为 `checkpoints/sac_shared.pt`。
+
+最近 200 个 episode 的成功率为 69.5%，目标相对绝对误差平均值为 4.12%，中位数为 3.41%。最近
+2,000 个 episode 的误差平均值和中位数分别为 4.93% 和 3.59%，成功率为 67.15%。与 AoR Observation
+版本相比，最近 200 个 episode 的成功率高 5.0 个百分点、平均误差低 1.20 个百分点；最近 2,000 个
+episode 的成功率高 10.85 个百分点、平均误差低 2.48 个百分点。这支持保留 16 维 latent：它比单个
+预测 AoR 携带了更多对称量策略有用的粉末信息。
+
 ## 备份版本
 
 AoR observation 对照版本位于 GitHub 分支 `aor-observation-backup`，它使用同一感知 checkpoint，但只把感知模型预测出的归一化 AoR 输入称量智能体，不输入 16 维 latent。

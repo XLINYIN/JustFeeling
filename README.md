@@ -113,6 +113,24 @@ cd /data/260010243/JustFeeling_ba6a524
 `run.powder_selection.index` 和 `run.episodes_per_powder`。训练恢复依赖 JSON 中的
 `training.checkpoint`，rank0 会恢复共享 replay buffer 和 SAC 优化器状态。
 
+## Completed training result and analysis
+
+The completed four-GPU run is archived in
+[`TRAINING_RESULT.md`](TRAINING_RESULT.md) and
+`data/260010243/weighing_latent_observation_24d_1300/`. It used 8 environments
+per GPU (32 total), recorded 6,517 episodes, and ended at curriculum stage 3
+(`15--50°`). The final replay size was 14,569 transitions and the final
+checkpoint is `checkpoints/sac_shared.pt`.
+
+Over the last 200 episodes, success was 69.5%, mean target-relative absolute
+error was 4.12%, and the median was 3.41%. Over the last 2,000 episodes, the
+mean and median errors were 4.93% and 3.59%, with 67.15% success. The run
+therefore performed better than the AoR-observation counterpart: the last-200
+success rate was 5.0 percentage points higher and the mean error was 1.20
+points lower; over the last 2,000 episodes the corresponding differences were
+10.85 points and 2.48 points. This supports retaining the 16-dimensional
+latent, which preserves more powder information than a single predicted AoR.
+
 ## 快速检查
 
 感知和环境需要 Isaac Lab 或服务器上的对应运行时。称量 learner 可以先执行无仿真
