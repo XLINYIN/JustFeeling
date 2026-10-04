@@ -19,4 +19,4 @@ action = policy.predict(observation, deterministic=True)
  last_roll_amplitude, latent_z[16], history_count/15]
 ```
 
-输出是四维 `[0, 1]` 连续动作。默认使用确定性 actor 均值动作；`deterministic=False` 可用于随机探索。上游感知系统负责生成 `latent_z`，部署包不会自行运行 endpoint 感知模型。
+输出是四维 `[0, 1]` 连续动作，顺序为 `[shake_amplitude, shake_speed, shake_incline, roll_amplitude]`。默认使用确定性 actor 均值动作；`deterministic=False` 可用于随机探索。上游感知系统负责生成 `latent_z`，部署包不会自行运行 endpoint 感知模型。
