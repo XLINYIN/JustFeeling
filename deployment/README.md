@@ -5,7 +5,7 @@
 接口为：
 
 ```python
-from Deployment import LatentPolicy
+from deployment import LatentPolicy
 
 policy = LatentPolicy("Deployment/weights/sac_shared.pt", device="cuda")
 action = policy.predict(observation, deterministic=True)
