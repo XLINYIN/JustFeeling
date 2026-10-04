@@ -1,0 +1,3 @@
+# SAC, replay buffer and ratio observation code without Isaac simulation.
+torch==2.10.0
+numpy==2.5.2

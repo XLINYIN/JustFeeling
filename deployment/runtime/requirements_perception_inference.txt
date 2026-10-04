@@ -1,0 +1,2 @@
+# Python 3.12; choose the PyTorch wheel that matches the target GPU/CUDA.
+torch==2.10.0
