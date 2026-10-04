@@ -1,5 +1,13 @@
 # 感知智能体
 
+## 实机推理入口
+
+使用 [predict_endpoint.py](predict_endpoint.py) 接收不定长 endpoint 集合，
+输出 16 维 `latent_z` 和连续 `aor_deg`。使用方法、输入单位、权重路径及
+完整 Python API 见 [实机推理说明](REAL_INFERENCE.md)。当前提供的是
+15–50° V2 权重，训练历史长度为 6–12 条。部署权重位于
+`deployment/aor_latent_v2_best.pt`。
+
 本包负责 endpoint 试探和确定性感知模型。感知模型在称量智能体训练前冻结。
 
 ## 当前模型接口
