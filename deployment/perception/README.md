@@ -8,11 +8,11 @@
 复制以下文件到目标电脑，保持相对目录：
 
 ```text
-perception/
+deployment/perception/
   predict_endpoint.py
   aor_latent.py
   endpoint_real_example.json
-  deployment/aor_latent_v2_best.pt
+  aor_latent_v2_best.pt
 ```
 
 权重已从 10243 下载至上述本地路径，是 2026-09-30 V2 第 370 epoch
@@ -24,13 +24,13 @@ AoR 范围和历史数量范围，不需要手动重建网络。
 在 JustFeeling 目录运行（默认 CPU）：
 
 ```bash
-python perception/predict_endpoint.py --input perception/endpoint_real_example.json
+python deployment/perception/predict_endpoint.py --input deployment/perception/endpoint_real_example.json
 ```
 
 指定权重、GPU 和输出文件：
 
 ```bash
-python perception/predict_endpoint.py --checkpoint perception/deployment/aor_latent_v2_best.pt --input my_endpoints.json --device cuda:0 --output result.json
+python deployment/perception/predict_endpoint.py --checkpoint deployment/perception/aor_latent_v2_best.pt --input my_endpoints.json --device cuda:0 --output result.json
 ```
 
 `--input -` 可读取标准输入。示例 JSON 的质量/比例为演示数据，不是实测结果。
@@ -64,7 +64,7 @@ python perception/predict_endpoint.py --checkpoint perception/deployment/aor_lat
 从 JustFeeling 目录导入；初始化一次，重复调用：
 
 ```python
-from perception.predict_endpoint import EndpointPerception
+from deployment.perception.predict_endpoint import EndpointPerception
 
 agent = EndpointPerception(device="cpu")
 result = agent.predict(endpoint_records)  # list[dict]，每次可传不同数量
@@ -72,7 +72,7 @@ latent_z = result["latent_z"]            # 长度 16 的 list[float]
 aor_deg = result["aor_deg"]              # 连续 AoR，单位：度
 ```
 
-若只复制上面的部署文件，可将 perception 目录放到 Python 搜索路径，
+若只复制上面的部署文件，可将 deployment/perception 目录放到 Python 搜索路径，
 再使用 `from predict_endpoint import EndpointPerception`。
 
 ## 不定长与输出含义

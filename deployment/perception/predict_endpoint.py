@@ -16,7 +16,7 @@ else:
     from aor_latent import AoRLatentEncoder
 
 
-DEFAULT_CHECKPOINT = Path(__file__).resolve().parent / "deployment" / "aor_latent_v2_best.pt"
+DEFAULT_CHECKPOINT = Path(__file__).resolve().parent / "aor_latent_v2_best.pt"
 
 
 def _number(value, name):
