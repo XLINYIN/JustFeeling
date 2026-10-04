@@ -1,12 +1,8 @@
-# Powder and spoon environment
+# 粉末与勺子环境
 
-This package contains the Isaac Lab physics runtime for the spoon and rigid
-powder only.  It has no SAC learner, replay buffer, target-mass reward, or
-weighing termination policy.  The environment is intended to be used for
-endpoint probes and for generating the fixed probe history that is later
-encoded by the perception model.
+本包提供 Isaac Lab 中仅包含勺子和刚体粉末的物理环境，不包含 SAC learner、replay buffer、目标质量 reward 或称量终止策略。环境用于 endpoint 试探以及生成供感知模型编码的固定历史。
 
-## Public interface
+## 公共接口
 
 ```python
 from environment.powder_env import PowderSpoonEnv, PowderSpoonEnvCfg
@@ -19,23 +15,10 @@ observation, reward, terminated, truncated, info = env.step_macro(
 mass = env.get_powder_metrics().mass_on_spoon_kg
 ```
 
-`step_macro` advances one Ruckig primitive (`incline`, `shake`, `roll`, or
-`settle`) to completion.  `evaluate=False` is the default for this package:
-the simulator advances and returns the measurement but never treats target
-mass, overshoot, or task timeout as an episode termination.  A small internal
-macro step limit still protects against a failed motion trajectory.
+`step_macro` 会执行一个 Ruckig 基元动作（`incline`、`shake`、`roll` 或 `settle`）直到完成。默认 `evaluate=False`：仿真会推进并返回测量值，但不会因为目标质量、过冲或任务超时而终止 episode。内部仍有宏动作步数上限，用于保护失败的运动轨迹。
 
-The physics implementation is copied from the validated parallel rigid-grain
-runtime.  USD assets `727demo.usd` and `SimSpoon.usd` must remain together.
-Isaac Lab's `SimulationApp` must be created before importing the physics
-module.
+物理实现来自已验证的并行刚体粉末运行时。`727demo.usd` 和 `SimSpoon.usd` 必须同时存在，并且必须先创建 Isaac Lab 的 `SimulationApp` 再导入物理模块。
 
-The environment's public observation is deliberately minimal and contains
-mass, previous mass, and the last primitive action.  Powder material
-parameters and particle poses remain simulator-side and are available through
-the measurement helpers only.
+环境的公开 observation 保持最小化，只包含质量、前一时刻质量和上一个基元动作。粉末材料参数与粒子位姿保留在仿真器侧，仅通过测量接口访问。
 
-The target-mass task wrapper lives separately at
-`weighing.task_environment.PowderWeighingTaskEnv`; it owns reward, success,
-overshoot, and timeout semantics.  It is not imported by this package's probe
-environment.
+目标质量任务包装器位于 `weighing.task_environment.PowderWeighingTaskEnv`，负责 reward、成功、过冲和超时语义，不会被本试探环境导入。

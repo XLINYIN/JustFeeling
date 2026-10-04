@@ -1,68 +1,36 @@
-# Powder history learning lab
+# 粉末历史学习实验
 
-This directory is an isolated experiment for checking whether endpoint probe
-history carries powder-specific information. It does not change the current
-perception or weighing code.
+这是用于检查 endpoint 试探历史是否包含粉末特定信息的隔离实验，不会修改当前感知或称量代码。
 
-## Data and split
+## 数据和划分
 
-`data/endpoint_probes.jsonl` is the 2,000-powder, 20,000-probe dataset copied
-from the 10243 server. Each powder has ten independently refilled probes. The
-features used here are only the protocol action and the endpoint retention
-ratio; absolute mass, AoR, `powder_id`, and `probe_index` are excluded.
+`data/endpoint_probes.jsonl` 是从 10243 服务器复制的 2,000 个粉末、20,000 条试探数据。每个粉末独立补料十次。模型只使用动作协议和 endpoint 保留比例，不使用绝对质量、AoR、`powder_id` 或 `probe_index`。
 
-The split is performed twice by complete `powder_id` groups:
+数据按完整 `powder_id` 分组划分：1,280 个粉末训练、320 个粉末模型选择、400 个粉末最终测试。原始测试划分使用种子 `20260923`，训练部分的第二次划分使用种子 `20260925`，不同划分之间没有共享粉末。
 
-* 1,280 powders for training;
-* 320 powders for model selection;
-* 400 powders for the final test.
+## 模型
 
-The original 400-powder test split uses seed `20260923`. The second split of
-the original training portion uses seed `20260925`. No probes from one powder
-cross a split boundary.
+- `action_only`：只根据当前动作预测响应，是衡量历史增益的基线。
+- `deterministic_set`：DeepSets mask pooling 直接预测响应。
+- `residual_set`：DeepSets 编码历史并预测相对 action-only 的修正。
+- `ridge_latent`：action-only 响应加上学习到的 8 维残差基，通过正则最小二乘从历史残差估计 latent。
 
-## Models
+所有集合编码器都满足置换不变性。评估使用 K = 0、1、3、5、9 条上下文；`foreign_k9` 控制组使用另一个粉末的历史，但保持目标动作不变。
 
-* `action_only`: response from the candidate action only. This is the proper
-  baseline for measuring history gain.
-* `deterministic_set`: DeepSets masked pooling directly predicts the response.
-* `residual_set`: DeepSets encodes context and predicts a correction to the
-  action-only response.
-* `ridge_latent`: action-only response plus a learned eight-dimensional
-  residual basis. The latent is estimated from a set of previous endpoint
-  residuals by regularized least squares. This prevents the decoder from
-  ignoring the latent and makes the history contribution explicit.
+## H100 结果
 
-All set encoders are permutation invariant. Evaluation uses K = 0, 1, 3, 5,
-and 9 context probes. A `foreign_k9` control replaces the context with probes
-from another powder while keeping the target action unchanged.
+服务器上的 `h100_v1/` 使用两个随机种子、每个模型 5,000 个优化步和 512 的 batch。两个种子的最终测试均值如下：
 
-## H100 run
-
-The completed single-GPU run is in `h100_v1/` on the server. It used two
-random seeds, 5,000 optimizer steps per model, batch size 512, and saved a
-latest checkpoint and a best validation checkpoint for every model and seed.
-
-Mean final test results over the two seeds:
-
-| model | action-only / K0 ratio MAE | K=9 ratio MAE | K=9 mass MAE | foreign K=9 ratio MAE |
+| 模型 | action-only / K0 比例 MAE | K=9 比例 MAE | K=9 质量 MAE | foreign K=9 比例 MAE |
 |---|---:|---:|---:|---:|
 | action_only | 0.03601 | 0.03601 | 60.0 mg | 0.03601 |
 | deterministic_set | — | 0.03612 | 60.1 mg | 0.04183 |
 | residual_set | 0.03741 | 0.02799 | 46.8 mg | 0.04479 |
 | **ridge_latent** | 0.03601 | **0.02451** | **41.2 mg** | 0.04738 |
 
-For `ridge_latent`, increasing context from K=0 to K=9 reduces ratio MAE by
-about 31.9% relative to the action-only baseline. Replacing the history with
-foreign-powder probes increases the error to 0.04738. This matched-versus-
-foreign gap is evidence that the latent is using powder-specific response
-information rather than only learning the action response.
+`ridge_latent` 从 K=0 增加到 K=9 后，比例 MAE 相对 action-only 基线下降约 31.9%。替换为其他粉末的历史后误差升至 0.04738，说明 latent 使用了粉末特定的响应信息。收益主要来自 Incline；Shake 对 action-only 基线已经较容易，因此历史增益较小。
 
-The improvement is strongest for Incline. On the final test, the ridge model
-has about 0.038 ratio MAE and 64.3 mg mass MAE for Incline at K=9. Shake was
-already easy for the action-only baseline, so its history gain is small.
-
-## Reproduce
+## 复现
 
 ```bash
 /opt/miniconda3/envs/isaaclab3/bin/python experiment.py \
@@ -73,42 +41,10 @@ already easy for the action-only baseline, so its history gain is small.
   --seeds 41 43 --final-test
 ```
 
-Add `--steps 10000` to continue each per-model checkpoint to 10,000 steps.
-The resume signature prevents accidentally mixing data, split, or model
-settings between runs.
+增加 `--steps 10000` 可将各模型 checkpoint 继续训练到 10,000 步。恢复签名会阻止混用不同数据、划分或模型配置。
 
-## Cross-action control
+## 交叉动作控制和长训练
 
-The follow-up `h100_grouped/` run added `grouped_residual_set`, which pools
-Incline and Shake context rows separately before forming one shared response
-code. Its ordinary K=9 result was 0.02806 ratio MAE and 46.9 mg mass MAE,
-similar to `residual_set`.
+`h100_grouped/` 增加了 `grouped_residual_set`，先分别汇聚 Incline 与 Shake，再形成共享响应编码；普通 K=9 结果与 `residual_set` 接近。交叉动作控制表明当前数据主要支持通过同动作历史获得粉末特定响应编码，尚不能证明得到完全与动作无关的流动性编码。
 
-The controlled evaluation in `cross_action_results.json` used up to four
-opposite-action context rows for every target. The grouped model reached
-0.03652 ratio MAE, while the action-only baseline was 0.03602. The same
-control using only low-amplitude context to predict high-amplitude targets
-gave 0.07468 versus 0.07338 for action-only. Therefore the current data
-supports a powder-specific response code mainly through same-action history,
-especially Incline; it does not yet demonstrate a fully action-independent
-flowability code. This is a data/response limitation, not a reason to claim
-that the current latent is a physical AoR estimate.
-
-## Longer training result
-
-`h100_ridge_long/` is a fresh two-seed run with 20,000 steps per model. The
-Ridge latent test ratio MAE decreased as the number of matched context probes
-increased:
-
-| context probes | ratio MAE |
-|---:|---:|
-| 0 | 0.03529 |
-| 1 | 0.03242 |
-| 3 | 0.02845 |
-| 5 | 0.02488 |
-| 9 | **0.02210** |
-
-The corresponding K=9 mass MAE is **37.0 mg**, compared with 58.9 mg for the
-action-only baseline. The matched-history gain is about 37.4% in ratio MAE.
-Using foreign-powder histories gives 0.04656 ratio MAE, so the gain does not
-come from the context count alone.
+`h100_ridge_long/` 的 20,000 步双种子训练中，匹配上下文从 0、1、3、5 到 9 条时比例 MAE 为 0.03529、0.03242、0.02845、0.02488 和 0.02210；K=9 的质量 MAE 为 37.0 mg，匹配历史增益约为 37.4%。
