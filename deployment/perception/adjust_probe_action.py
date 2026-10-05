@@ -165,6 +165,10 @@ def _make_action(kind: str, amplitude: float, speed_factor: float, target: float
             "speed": speed, "speed_factor": speed_factor,
         }
     else:
+        speed_factor = min(
+            SHAKE_SPEED_MAX_FACTOR,
+            max(SHAKE_SPEED_MIN_FACTOR, float(speed_factor)),
+        )
         physical = SHAKE_MIN_MM + amplitude * (SHAKE_MAX_MM - SHAKE_MIN_MM)
         speed = (speed_factor - SHAKE_SPEED_MIN_FACTOR) / (
             SHAKE_SPEED_MAX_FACTOR - SHAKE_SPEED_MIN_FACTOR
@@ -182,6 +186,48 @@ def _make_action(kind: str, amplitude: float, speed_factor: float, target: float
     return result
 
 
+def _interpolate_shake_action(
+    points: list[tuple[float, float, float]],
+    target: float,
+    fallback_amplitude: float,
+    fallback_speed_factor: float,
+) -> tuple[float, float]:
+    """Infer normalized Shake amplitude and physical speed for one target."""
+    if not points:
+        return fallback_amplitude, fallback_speed_factor
+
+    # Sort by response so adjacent points define a local inverse response
+    # curve. Both action coordinates are interpolated together.
+    by_ratio = sorted(points, key=lambda point: point[2])
+    if len(by_ratio) == 1:
+        amplitude, speed_factor, observed = by_ratio[0]
+        delta = 0.25 * (observed - target)
+        speed = (speed_factor - SHAKE_SPEED_MIN_FACTOR) / (
+            SHAKE_SPEED_MAX_FACTOR - SHAKE_SPEED_MIN_FACTOR
+        )
+        return amplitude + delta, SHAKE_SPEED_MIN_FACTOR + (speed + delta) * (
+            SHAKE_SPEED_MAX_FACTOR - SHAKE_SPEED_MIN_FACTOR
+        )
+
+    pair = None
+    for left, right in zip(by_ratio, by_ratio[1:]):
+        if left[2] <= target <= right[2] and right[2] > left[2]:
+            pair = (left, right)
+            break
+    if pair is None:
+        pair = by_ratio[:2] if target < by_ratio[0][2] else by_ratio[-2:]
+
+    left, right = pair
+    left_ratio, right_ratio = left[2], right[2]
+    if right_ratio == left_ratio:
+        return (left[0] + right[0]) / 2.0, (left[1] + right[1]) / 2.0
+
+    fraction = (target - left_ratio) / (right_ratio - left_ratio)
+    amplitude = left[0] + fraction * (right[0] - left[0])
+    speed_factor = left[1] + fraction * (right[1] - left[1])
+    return amplitude, speed_factor
+
+
 def propose_next_probe_action(
     current_action: dict,
     result_history: list[dict],
@@ -189,24 +235,25 @@ def propose_next_probe_action(
 ) -> dict:
     """Choose the next amplitude from the complete action-result collection.
 
-    The current kind and speed define one response curve. Records for another
-    kind or speed are rejected because their amplitudes are not comparable.
+    Incline uses one response curve at fixed speed 0.15 and only its amplitude
+    is interpolated. Shake uses a two-dimensional response surface: amplitude
+    and speed are interpolated together from all Shake records.
     A history entry may be a flat endpoint record, for example
     {"kind": "shake", "amplitude_mm": 8, "speed_factor": 0.15,
     "retention_ratio": 0.25}, or an object with separate "action" and
     "result" fields. Retention results are placed into equal target bins in [0.2, 0.8]; the
     least-populated bin is selected and its midpoint is used as the next
     target. A piecewise linear inverse of the observed amplitude-response
-    points estimates the amplitude for that target. With no history, the
-    current amplitude is returned. Every returned action keeps the same kind
-    and speed and remains inside the trained physical range.
+    points estimate the next action for that target. With no history, the
+    current action is returned. Every returned action remains inside the
+    trained physical range.
     """
     if not isinstance(result_history, list):
         raise ValueError("result_history must be a list")
     if not isinstance(bins, int) or bins < 2:
         raise ValueError("bins must be an integer >= 2")
     kind, current_amplitude, speed_factor = _action_amplitude_and_speed(current_action)
-    points: list[tuple[float, float]] = []
+    points: list[tuple[float, float, float]] = []
     for entry in result_history:
         if not isinstance(entry, dict):
             raise ValueError("each history entry must be an object")
@@ -214,18 +261,22 @@ def propose_next_probe_action(
         if not isinstance(action, dict):
             raise ValueError("history action must be an object")
         entry_kind, amplitude, entry_speed = _action_amplitude_and_speed(action)
-        if entry_kind != kind or not math.isclose(entry_speed, speed_factor, abs_tol=1e-6):
-            raise ValueError("all history entries must have the current kind and speed")
+        if entry_kind != kind:
+            raise ValueError("all history entries must have the current kind")
+        if kind == "incline" and not math.isclose(
+            entry_speed, speed_factor, abs_tol=1e-6
+        ):
+            raise ValueError("incline history must use speed_factor=0.15")
         # Accept both a flat record and the common ``{"action": ..., "result": ...}``
         # form.  The action stays in the outer record; the measured response
         # may be nested under ``result``.
         result_record = entry.get("result", entry)
         if not isinstance(result_record, dict):
             raise ValueError("history result must be an object")
-        points.append((amplitude, _ratio_from_record(result_record)))
+        points.append((amplitude, entry_speed, _ratio_from_record(result_record)))
     edges = [0.2 + 0.6 * i / bins for i in range(bins + 1)]
     counts = [0] * bins
-    for _, ratio in points:
+    for _, _, ratio in points:
         index = min(bins - 1, max(0, int((ratio - 0.2) / 0.6 * bins)))
         if 0.2 <= ratio <= 0.8:
             counts[index] += 1
@@ -233,10 +284,20 @@ def propose_next_probe_action(
     target = (edges[target_bin] + edges[target_bin + 1]) / 2.0
     if not points:
         return _make_action(kind, current_amplitude, speed_factor, target)
-    points.sort(key=lambda pair: pair[0])
+    if kind == "shake":
+        amplitude, next_speed = _interpolate_shake_action(
+            points, target, current_amplitude, speed_factor
+        )
+        return _make_action(kind, amplitude, next_speed, target)
+
+    # Incline remains one-dimensional: only angle amplitude changes.
+    incline_points = [(amplitude, ratio) for amplitude, _, ratio in points]
+    incline_points.sort(key=lambda pair: pair[0])
     candidate = None
     best_gap = float("inf")
-    for (left_amp, left_ratio), (right_amp, right_ratio) in zip(points, points[1:]):
+    for (left_amp, left_ratio), (right_amp, right_ratio) in zip(
+        incline_points, incline_points[1:]
+    ):
         if left_ratio == right_ratio:
             continue
         if min(left_ratio, right_ratio) <= target <= max(left_ratio, right_ratio):
@@ -250,16 +311,16 @@ def propose_next_probe_action(
             # A single observation cannot define a slope. Assume that larger
             # amplitude sheds more powder and move cautiously toward the
             # selected target, including when this result is inside the band.
-            observed_amplitude, observed_ratio = points[0]
+            observed_amplitude, observed_ratio = incline_points[0]
             candidate = observed_amplitude + 0.25 * (observed_ratio - target)
             return _make_action(kind, candidate, speed_factor, target)
-        if target > max(ratio for _, ratio in points):
-            pair = points[:2]
-        elif target < min(ratio for _, ratio in points):
-            pair = points[-2:]
+        if target > max(ratio for _, ratio in incline_points):
+            pair = incline_points[:2]
+        elif target < min(ratio for _, ratio in incline_points):
+            pair = incline_points[-2:]
         else:
             pair = min(
-                zip(points, points[1:]),
+                zip(incline_points, incline_points[1:]),
                 key=lambda pair: min(abs(pair[0][1] - target), abs(pair[1][1] - target)),
             )
         (left_amp, left_ratio), (right_amp, right_ratio) = pair

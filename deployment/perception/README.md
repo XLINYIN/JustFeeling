@@ -24,11 +24,11 @@ next_action = improve_probe_action(current_action, retention_ratio=0.95)
 
 若要让一组试探结果尽量均匀覆盖 20%–80% 的保留比例，使用
 `propose_next_probe_action`。它把 `[0.2, 0.8]` 等分为默认 5 个目标区间，
-每次选择历史记录最少的区间，再根据同一种动作和速度下的“幅度–保留比例”
-历史，用分段线性反插值给出下一次幅度。每次新测量都追加到
+每次选择历史记录最少的区间。Incline 根据固定速度下的“角度–保留比例”历史
+反插值；Shake 根据“幅度–速度–保留比例”历史同时生成下一次幅度和速度。每次新测量都追加到
 `result_history`，不会覆盖旧记录；区间外结果参与幅度–比例曲线拟合，但不增加
-20%–80% 目标区间的计数。倾斜和振动应分别维护集合，或传入同一动作类型、同一
-速度的记录。
+20%–80% 目标区间的计数。倾斜和振动应分别维护集合；Incline 的速度必须为
+0.15，Shake 可以在 0.10–0.25 内使用不同速度。
 
 ```python
 from deployment.perception.adjust_probe_action import propose_next_probe_action
@@ -47,8 +47,8 @@ next_action = propose_next_probe_action(current, history)
 `requires_refill=True` 与 `measure_mass_after_before_reset=True` 协议提示。
 输入结果也可以使用 `retention_percent`，或动作前后的质量字段。历史中的每条
 记录可以直接传给 `EndpointPerception.predict(history)`，不需要再转换成
-`action/result` 嵌套格式。历史中若混入不同动作类型或速度，函数会报错，避免
-把不可比较的响应曲线混在一起。
+`action/result` 嵌套格式。历史中若混入不同动作类型，函数会报错；Incline 混入非 0.15 的速度也会报错。
+Shake 的不同速度会作为二维动作空间共同参与计算。
 
 ## 部署文件
 
