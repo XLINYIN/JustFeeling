@@ -191,7 +191,10 @@ def propose_next_probe_action(
 
     The current kind and speed define one response curve. Records for another
     kind or speed are rejected because their amplitudes are not comparable.
-    Retention results are placed into equal target bins in [0.2, 0.8]; the
+    A history entry may be a flat endpoint record, for example
+    {"kind": "shake", "amplitude_mm": 8, "speed_factor": 0.15,
+    "retention_ratio": 0.25}, or an object with separate "action" and
+    "result" fields. Retention results are placed into equal target bins in [0.2, 0.8]; the
     least-populated bin is selected and its midpoint is used as the next
     target. A piecewise linear inverse of the observed amplitude-response
     points estimates the amplitude for that target. With no history, the
@@ -244,16 +247,11 @@ def propose_next_probe_action(
                 best_gap = gap
     if candidate is None:
         if len(points) == 1:
-            # A single observation cannot define a slope.  Move cautiously
-            # only when it is clearly outside the desired band; otherwise
-            # repeat the current amplitude and let the next result provide a
-            # second point for interpolation.
+            # A single observation cannot define a slope. Assume that larger
+            # amplitude sheds more powder and move cautiously toward the
+            # selected target, including when this result is inside the band.
             observed_amplitude, observed_ratio = points[0]
-            candidate = observed_amplitude
-            if observed_ratio > 0.8:
-                candidate = observed_amplitude + 0.25 * (target - observed_ratio)
-            elif observed_ratio < 0.2:
-                candidate = observed_amplitude + 0.25 * (target - observed_ratio)
+            candidate = observed_amplitude + 0.25 * (observed_ratio - target)
             return _make_action(kind, candidate, speed_factor, target)
         if target > max(ratio for _, ratio in points):
             pair = points[:2]
@@ -265,8 +263,10 @@ def propose_next_probe_action(
                 key=lambda pair: min(abs(pair[0][1] - target), abs(pair[1][1] - target)),
             )
         (left_amp, left_ratio), (right_amp, right_ratio) = pair
-        if left_ratio != right_ratio:
+        if left_ratio != right_ratio and left_amp != right_amp:
             candidate = left_amp + (target - left_ratio) * (right_amp - left_amp) / (right_ratio - left_ratio)
         else:
-            candidate = (left_amp + right_amp) / 2.0
+            candidate = (left_amp + right_amp) / 2.0 + 0.25 * (
+                (left_ratio + right_ratio) / 2.0 - target
+            )
     return _make_action(kind, candidate, speed_factor, target)

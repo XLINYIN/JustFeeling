@@ -35,18 +35,20 @@ from deployment.perception.adjust_probe_action import propose_next_probe_action
 
 current = {"kind": "shake", "amplitude_mm": 8.0, "speed_factor": 0.15}
 history = [
-    {"action": {"kind": "shake", "amplitude_mm": 6.0, "speed_factor": 0.15},
-     "result": {"retention_ratio": 0.92}},
-    {"action": {"kind": "shake", "amplitude_mm": 10.0, "speed_factor": 0.15},
-     "result": {"retention_ratio": 0.46}},
+    {"kind": "shake", "amplitude_mm": 6.0, "speed_factor": 0.15,
+     "retention_ratio": 0.92},
+    {"kind": "shake", "amplitude_mm": 10.0, "speed_factor": 0.15,
+     "retention_ratio": 0.46},
 ]
 next_action = propose_next_probe_action(current, history)
 ```
 
 函数输出 `target_retention_ratio` 作为本次目标，并保留
 `requires_refill=True` 与 `measure_mass_after_before_reset=True` 协议提示。
-输入结果也可以使用 `retention_percent`，或动作前后的质量字段。历史中若混入
-不同动作类型或速度，函数会报错，避免把不可比较的响应曲线混在一起。
+输入结果也可以使用 `retention_percent`，或动作前后的质量字段。历史中的每条
+记录可以直接传给 `EndpointPerception.predict(history)`，不需要再转换成
+`action/result` 嵌套格式。历史中若混入不同动作类型或速度，函数会报错，避免
+把不可比较的响应曲线混在一起。
 
 ## 部署文件
 
