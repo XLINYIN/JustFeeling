@@ -3,18 +3,15 @@ from __future__ import annotations
 
 import math
 
-try:
-    from .random_probe_generator import (
-        INCLINE_MAX_DEG, INCLINE_SPEED_FACTOR,
-        SHAKE_MIN_MM, SHAKE_MAX_MM,
-        SHAKE_SPEED_MIN_FACTOR, SHAKE_SPEED_MAX_FACTOR,
-    )
-except ImportError:
-    from random_probe_generator import (
-        INCLINE_MAX_DEG, INCLINE_SPEED_FACTOR,
-        SHAKE_MIN_MM, SHAKE_MAX_MM,
-        SHAKE_SPEED_MIN_FACTOR, SHAKE_SPEED_MAX_FACTOR,
-    )
+# Keep the adaptive controller standalone. These values are the deployed
+# endpoint protocol and are intentionally duplicated from the random-action
+# generator so this module does not depend on that generator at runtime.
+INCLINE_MAX_DEG = 30.0
+INCLINE_SPEED_FACTOR = 0.15
+SHAKE_MIN_MM = 2.0
+SHAKE_MAX_MM = 15.0
+SHAKE_SPEED_MIN_FACTOR = 0.10
+SHAKE_SPEED_MAX_FACTOR = 0.25
 
 
 def improve_probe_action(
