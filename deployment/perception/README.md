@@ -7,6 +7,47 @@
 不会直接控制设备；控制器应在每个动作前重新装填粉末，并在复位前读取
 `m_after`。
 
+根据当前动作及反馈调整下一次幅度：
+
+```python
+from deployment.perception.adjust_probe_action import improve_probe_action
+
+next_action = improve_probe_action(current_action, retention_ratio=0.95)
+```
+
+`retention_ratio` 是动作后/动作前质量（95% 写作 0.95）。默认保留比例大于
+0.8 时增大幅度，小于 0.2 时减小幅度，0.2–0.8 内保持幅度；动作类型与
+速度不变。`gain=0.3` 调节幅度变化速度，`retention_band=(0.2, 0.8)` 可配置。
+输出物理与归一化幅度，限制在当前协议范围内；输入不会被修改，也不会把
+旧质量反馈复制到新动作。已达到幅度边界时可能无法继续调整，函数不会保证
+下一次响应一定更有信息。
+
+若要让一组试探结果尽量均匀覆盖 20%–80% 的保留比例，使用
+`propose_next_probe_action`。它把 `[0.2, 0.8]` 等分为默认 5 个目标区间，
+每次选择历史记录最少的区间，再根据同一种动作和速度下的“幅度–保留比例”
+历史，用分段线性反插值给出下一次幅度。每次新测量都追加到
+`result_history`，不会覆盖旧记录；区间外结果参与幅度–比例曲线拟合，但不增加
+20%–80% 目标区间的计数。倾斜和振动应分别维护集合，或传入同一动作类型、同一
+速度的记录。
+
+```python
+from deployment.perception.adjust_probe_action import propose_next_probe_action
+
+current = {"kind": "shake", "amplitude_mm": 8.0, "speed_factor": 0.15}
+history = [
+    {"action": {"kind": "shake", "amplitude_mm": 6.0, "speed_factor": 0.15},
+     "result": {"retention_ratio": 0.92}},
+    {"action": {"kind": "shake", "amplitude_mm": 10.0, "speed_factor": 0.15},
+     "result": {"retention_ratio": 0.46}},
+]
+next_action = propose_next_probe_action(current, history)
+```
+
+函数输出 `target_retention_ratio` 作为本次目标，并保留
+`requires_refill=True` 与 `measure_mass_after_before_reset=True` 协议提示。
+输入结果也可以使用 `retention_percent`，或动作前后的质量字段。历史中若混入
+不同动作类型或速度，函数会报错，避免把不可比较的响应曲线混在一起。
+
 ## 部署文件
 
 复制以下文件到目标电脑，保持相对目录：
@@ -15,6 +56,7 @@
 deployment/perception/
   predict_endpoint.py
   random_probe_generator.py
+  adjust_probe_action.py
   aor_latent.py
   endpoint_real_example.json
   aor_latent_v2_best.pt
