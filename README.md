@@ -54,18 +54,3 @@ inputs that must be mounted before training or evaluation.
 感知实现、endpoint 数据采集代码和记录、感知 checkpoint、日志、deployment 代码，以及尚未完成的 `AoR8TrueAction` 版本不在本次发布中。选定的称量策略 checkpoint 已随三个版本分支发布。
 
 各分支的 `RELEASE_SCOPE.md` 说明训练或评估前需要挂载的外部运行时输入。
-
----
-
-# 中文翻译
-
-## AoR8 称量智能体
-
-本分支包含 0.6 mm 粒子的称量智能体，使用 8 维 AoR observation。
-
-- Observation：当前质量比例、目标质量比例、上一次质量变化、归一化 AoR，以及前四个动作值。
-- 动作：Shake 2–15 mm，速度 0.10–0.25 m/s，下倾角 0–30°，Roll 0–15°。
-- 训练配置：configs/aor_observation.json。
-- 运行时代码：environment/ 和 weighing/。
-
-本分支在 checkpoints/ 下包含可用的称量策略 checkpoint。感知实现、endpoint 记录和采集代码、感知 checkpoint、日志和 deployment 代码属于外部输入。详见 PERFORMANCE.md 和 RELEASE_SCOPE.md。
