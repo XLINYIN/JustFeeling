@@ -29,6 +29,8 @@ bash ../train_max_gpu.sh
 The launcher discovers every visible GPU and starts one worker per GPU. It no longer accepts catalog, checkpoint, seed, or reward overrides from the command line. The only trial selection comes from the JSON path passed through --config.
 ---
 
+# 中文翻译
+
 # 称量实现
 
 称量策略使用固定的八维输入。环境直接返回归一化 observation，不使用 latent/history 适配器，也不向策略输入绝对质量。
