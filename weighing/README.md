@@ -1,4 +1,69 @@
-# 称量智能体
+# Weighing agent
+
+This package contains the target-mass task boundary and the SAC learner. The policy receives a frozen perception latent through `perception_adapter.py`.
+
+The only experiment configuration is `../configs/latent_observation.json`. The launcher and distributed workers read that file; catalog, perception checkpoint, particle count, target distribution, reward, curriculum, and checkpoint paths are not duplicated in shell arguments.
+
+## Observation interface
+
+The perception-augmented observation has 24 dimensions:
+
+```text
+7 task values + 16-dimensional deterministic latent_z + history_count / 15
+```
+
+The seven task values are current mass / initial mass, target mass / initial mass, mass removed by the previous action / initial mass, and the four normalized parameters of the previous action. AoR and simulated particle state are not included in the observation. The latent is computed once from 15 endpoint records before weighing and remains fixed for the entire episode; missing records are not silently converted to a zero latent.
+
+`EpisodeLatentProvider` reads endpoint JSONL, validates the history count, and loads the frozen 16-dimensional `aor_latent_best.pt`. The old posterior `mu/logvar` interface is no longer used.
+
+## Task environment
+
+At every reset, the target is sampled uniformly between 30% and 70% of the measured initial mass. Success requires `abs(final-target)/target <= 0.05`; overshoot terminates the episode immediately as a failure.
+
+```python
+from weighing.task_environment import PowderWeighingTaskEnv, PowderWeighingTaskEnvCfg
+```
+
+The task environment owns target mass, reward, success, overshoot, and termination; it does not import SAC. SAC still emits four continuous action values, and the environment executes the fixed macro protocol:
+
+```text
+Roll → Incline → Shake → restore → settle → task evaluation
+```
+
+The endpoint catalog supplies powder geometry and AoR. The simulator uses 1,300 particles for every powder. Density and numerical mass scaling are physics parameters only; absolute mass is not a policy or reward feature.
+
+## Learner checks and execution
+
+Dependency-free learner smoke test:
+
+```bash
+python weighing/train_ratio_sac.py --smoke --device cpu \
+  --output /tmp/ratio_sac_perception_smoke.pt
+```
+
+A real Isaac run reads the complete experiment configuration from one JSON file:
+
+```bash
+bash run_visual_headful.sh
+```
+
+One sampling rank is started for each visible GPU, with rank0 acting as the central learner. Rank0 owns the replay buffer, aggregates transitions from all ranks, performs SAC updates, and broadcasts actor, critic, entropy parameters, and gradient counters back to samplers. Checkpoints include the global replay buffer and optimizer state, so a restart resumes the central learner; loading validates the observation/action schema and rejects old checkpoints with incompatible dimensions.
+
+## Full Latent training and resumption
+
+`train_max_gpu.sh` runs only the perception-augmented weighing experiment. Defaults use the 15–50 degree endpoint catalog, eight environments per GPU, 50-second weighing episodes, and `learning_starts=400`. Each rank processes eight powders per batch and rebuilds the Isaac environment after its local batch so geometric parameters such as the trimer fraction remain consistent with the latent history.
+
+The shared checkpoint is `sac_shared.pt`, written by rank0. It contains the global replay buffer, optimizer state, environment and gradient counters, and PyTorch RNG state. `metrics_rankN.jsonl` records losses, replay size, reward, and global steps; `episodes_rankN.jsonl` records success, overshoot, timeout, target mass, and retained mass.
+
+## AoR curriculum
+
+The default curriculum starts at 30–35 degrees. Once the synchronized mean relative mass error over the latest 200 completed episodes is at most 5%, and at least 200 episodes have been observed, the next stage adds a 5-degree interval on both sides: stage 1 is 25–40, stage 2 is 20–45, and stage 3 is the full 15–50 degree range. Each environment batch samples globally and uniformly from the unlocked interval, using a seeded without-replacement permutation. Stage and batch cursors are written to `progress_rankN.json` and restored on restart; episode errors go to `episodes_rankN.jsonl`, and curriculum changes go to `metrics_rankN.jsonl`.
+
+The default output directory is `data/260010243/weighing_latent_observation_24d_1300`, kept separate from older runs. To resume a particular central run, specify its checkpoint and log paths in the JSON.
+
+---
+
+# 中文翻译
 
 本包包含目标质量任务边界和 SAC learner，通过 `perception_adapter.py` 使用冻结的感知 latent。
 
