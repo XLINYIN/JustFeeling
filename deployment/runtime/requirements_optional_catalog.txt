@@ -1,2 +1,0 @@
-# Optional: only needed when preferring openpyxl over the built-in XLSX parser.
-openpyxl>=3.1

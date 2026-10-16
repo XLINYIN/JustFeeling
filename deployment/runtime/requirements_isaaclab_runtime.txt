@@ -1,8 +1,0 @@
-# Installed/provided by the Isaac Sim + Isaac Lab stack on the reference server.
-# This file records the required versions; it is not a standalone pip recipe.
-isaacsim==6.0.0.0
-isaaclab==6.1.14
-isaaclab-physx==1.1.3
-warp-lang==1.13.0
-ruckig==0.19.4
-scipy==1.17.0
