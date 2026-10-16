@@ -22,8 +22,9 @@ the branch-level performance files for checkpoint hashes and metrics:
 - [Latent16 wide-action performance](https://github.com/XLINYIN/JustFeeling/blob/latent16-shake2-25mm-incline0-30/PERFORMANCE.md)
 
 Perception implementations, endpoint data collection code and records,
-checkpoints, logs, deployment code, and the unfinished `AoR8TrueAction`
-variant are intentionally outside this release.
+perception checkpoints, logs, deployment code, and the unfinished
+`AoR8TrueAction` variant are intentionally outside this release. The selected
+weighing policy checkpoints are included in the three version branches.
 
 The branch-specific `RELEASE_SCOPE.md` files describe the external runtime
 inputs that must be mounted before training or evaluation.
