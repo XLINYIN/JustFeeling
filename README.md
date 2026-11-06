@@ -1,56 +1,39 @@
-# JustFeeling weighing agents
+# JustFeeling
 
-This `main` branch is intentionally kept as a directory of pointers. The
-three 0.6 mm powder weighing agents are organized by observation type and
-action range:
+粉末感知与称量智能体仓库。`main` 保留为分支索引；训练源码、配置和配套文件在对应版本分支中。
 
-| Branch | Observation | Action range |
-| --- | --- | --- |
-| `aor8-shake2-15mm-incline0-30` | AoR observation, 8D | Shake 2–15 mm, incline 0–30°, speed 0.10–0.25 m/s, roll 0–15° |
-| `latent16-shake2-15mm-incline0-30` | Latent16 observation, 24D | Shake 2–15 mm, incline 0–30°, speed 0.10–0.25 m/s, roll 0–15° |
-| `latent16-shake2-25mm-incline0-30` | Latent16 observation, 24D | Shake 2–25 mm, incline 0–30°, speed 0.10–0.25 m/s, roll 0–15° |
+## 当前 0.3 mm 小勺版本
 
-Each branch contains the weighing environment, policy/training code, the
-matching experiment configuration, and the required USD scene assets.
+**[五次动作 / 20% 单步掉粉软惩罚](https://github.com/XLINYIN/JustFeeling/tree/weighing/0p3mm-little-spoon-drop20-steps5)**
 
-Each branch also carries the policy checkpoints available for its selected
-training run. See [the performance comparison](PERFORMANCE_COMPARISON.md) and
-the branch-level performance files for checkpoint hashes and metrics:
+当前小勺训练分支为 `weighing/0p3mm-little-spoon-drop20-steps5`，替代已删除的旧小勺感知采集、早期称量集成和摩擦修复分支。
 
-- [AoR8 performance](https://github.com/XLINYIN/JustFeeling/blob/aor8-shake2-15mm-incline0-30/PERFORMANCE.md)
-- [Latent16 narrow-action performance](https://github.com/XLINYIN/JustFeeling/blob/latent16-shake2-15mm-incline0-30/PERFORMANCE.md)
-- [Latent16 wide-action performance](https://github.com/XLINYIN/JustFeeling/blob/latent16-shake2-25mm-incline0-30/PERFORMANCE.md)
+- Shake 2–12 mm，速度因子 0.1–0.2，Incline 0–20°，最多五次完整动作。
+- 每次掉粉超过 reset 后初始质量 M0 的 20% 时，追加 `−2 × max(0, 掉粉量/M0 − 0.20)`；这是软惩罚，不是物理硬上限。
+- 目标为勺上剩余质量 20%–80% M0；成功误差小于 2% M0，课程进阶最近 200 任务均值误差小于 3% M0。
+- 包含当前摩擦环境、23 维 observation 的 SAC 训练代码、冻结感知模型、粉末参数和试探数据。
+- **本发布不包含已训练的新称量模型；尚无这一版的真机性能结论。**
 
-Perception implementations, endpoint data collection code and records,
-perception checkpoints, logs, deployment code, and the unfinished
-`AoR8TrueAction` variant are intentionally outside this release. The selected
-weighing policy checkpoints are included in the three version branches.
+```bash
+git clone --single-branch --branch weighing/0p3mm-little-spoon-drop20-steps5 \
+  https://github.com/XLINYIN/JustFeeling.git
+cd JustFeeling
+# 先激活已配置好的 Isaac Lab 环境。
+ISAACLAB_PYTHON="$(command -v python)" bash train_max_gpu.sh
+```
 
-The branch-specific `RELEASE_SCOPE.md` files describe the external runtime
-inputs that must be mounted before training or evaluation.
+默认全部可见 GPU，每卡 12 环境，前台运行；首次从零训练，之后同一命令续跑。依赖、奖励、感知归一化和验证边界详见该分支 README。
 
----
-
-# 中文翻译
-
-## JustFeeling 称量智能体
-
-`main` 分支只保留分支索引。三个 0.6 mm 粒子称量智能体按 observation 类型和动作范围组织：
+## 保留的 0.6 mm 版本
 
 | 分支 | Observation | 动作范围 |
 | --- | --- | --- |
-| `aor8-shake2-15mm-incline0-30` | AoR observation，8 维 | Shake 2–15 mm，下倾角 0–30°，速度 0.10–0.25 m/s，Roll 0–15° |
-| `latent16-shake2-15mm-incline0-30` | Latent16 observation，24 维 | Shake 2–15 mm，下倾角 0–30°，速度 0.10–0.25 m/s，Roll 0–15° |
-| `latent16-shake2-25mm-incline0-30` | Latent16 observation，24 维 | Shake 2–25 mm，下倾角 0–30°，速度 0.10–0.25 m/s，Roll 0–15° |
+| [aor8-shake2-15mm-incline0-30](https://github.com/XLINYIN/JustFeeling/tree/aor8-shake2-15mm-incline0-30) | AoR，8 维 | Shake 2–15 mm，Incline 0–30° |
+| [latent16-shake2-15mm-incline0-30](https://github.com/XLINYIN/JustFeeling/tree/latent16-shake2-15mm-incline0-30) | Latent16，24 维 | Shake 2–15 mm，Incline 0–30° |
+| [latent16-shake2-25mm-incline0-30](https://github.com/XLINYIN/JustFeeling/tree/latent16-shake2-25mm-incline0-30) | Latent16，24 维 | Shake 2–25 mm，Incline 0–30° |
 
-每个分支包含称量环境、策略/训练代码、对应实验配置和所需 USD 场景资产。
+上述三个分支及其已有称量权重保持原样。其训练记录的汇总见 [0.6 mm 性能对比](PERFORMANCE_COMPARISON.md)；这些指标不适用于新的 0.3 mm 五动作版本。各分支的 `RELEASE_SCOPE.md` 说明其外部运行依赖。
 
-每个分支还包含其训练运行中可用的称量策略 checkpoint。请参阅[性能对比](PERFORMANCE_COMPARISON.md)以及各分支的性能文件，查看 checkpoint 哈希和指标：
+## English
 
-- [AoR8 性能](https://github.com/XLINYIN/JustFeeling/blob/aor8-shake2-15mm-incline0-30/PERFORMANCE.md)
-- [Latent16 窄动作性能](https://github.com/XLINYIN/JustFeeling/blob/latent16-shake2-15mm-incline0-30/PERFORMANCE.md)
-- [Latent16 宽动作性能](https://github.com/XLINYIN/JustFeeling/blob/latent16-shake2-25mm-incline0-30/PERFORMANCE.md)
-
-感知实现、endpoint 数据采集代码和记录、感知 checkpoint、日志、deployment 代码，以及尚未完成的 `AoR8TrueAction` 版本不在本次发布中。选定的称量策略 checkpoint 已随三个版本分支发布。
-
-各分支的 `RELEASE_SCOPE.md` 说明训练或评估前需要挂载的外部运行时输入。
+The current little-spoon release is [weighing/0p3mm-little-spoon-drop20-steps5](https://github.com/XLINYIN/JustFeeling/tree/weighing/0p3mm-little-spoon-drop20-steps5): 2–12 mm shake, speed factor 0.1–0.2, incline 0–20°, five-action budget, and a soft penalty for dropping more than 20% of the reset spoon mass in one action. It includes training code and matched frozen perception assets, but no trained weighing checkpoint or real-robot performance claim. The three independent 0.6 mm releases above are preserved.
