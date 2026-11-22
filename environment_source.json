@@ -1,0 +1,19 @@
+{
+  "source": "JustFeeling_precision_0p3mm_action2_12_steps5_drop20/environment",
+  "sha256": {
+    "__init__.py": "6cf6ae429fe39e986229e4cfe7bc179f481ca71ed85389b4ee17bff42a8d897d",
+    "action_protocol.py": "27f0628755ba8d648f5f57a5f17a8527d1bb70c61679f754e373a82af6bbfc81",
+    "assets/727demo.usd": "05780de3613affa019c1d4bb9f1f4aa9dce898e2b3253db18a7c936a090b991a",
+    "assets/SimSpoon.usd": "9d27dbcef64ec467f02ad53441d9c1bc2206f3c235e4a7a6a05261dc3a6c25c4",
+    "contact_pair_friction.py": "00393596912b5ef41330ecd430c8fece54208deb4d3207bd88974baf2534ce36",
+    "LittleSpoon.usda": "060d47e72fbedd349bf7130eda9581983de5acb9885aaaf94486cfcb2969d3fb",
+    "motion_controller.py": "f00a58c3969739998372ff75cda0e25a1ccbe244e13a3d0813369482ca39e60a",
+    "physics_env.py": "1d588e717bc6de915a0b45c918f5b67e6663c6d3d0a84fc02b8fcde60e7c20d8",
+    "powder_particles.py": "fda22ea40279879bb5715173e369dcc60f21276b8e6eef734f52ac1e54983600",
+    "precision_objective.py": "5ac7be10ace10330d51ec68b0e33a245d75cea749107246b941f145be05e82f2",
+    "README.md": "5f79e635d4cc059a4ac9fe493b7cdb6e65ff3aca0333d6f753464db0db5513a7",
+    "refill_protocol.py": "cdcd8d8ef4777ee8d396dc7b26fab8fdd36034641160f2b58c3b85eacf59dd5c",
+    "rigid_powder_contact.py": "2f7fefafb40f1e9c07df1009d6b4ec84f57967b6eba3e5322f1868435bd2ba21",
+    "rigid_powder_particles.py": "2f33c020b6525088c36fcd63216390b9693b48ed6efadef82bea8899f5cc0295"
+  }
+}
