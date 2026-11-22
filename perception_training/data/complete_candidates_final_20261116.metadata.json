@@ -1,0 +1,354 @@
+{
+  "exported_at_utc": "2026-11-16T08:08:37.834211+00:00",
+  "collection_root": "/data/260010243/Powder_Probe_Plate4_1200x3_20261116/runs/collection_v1",
+  "completion": {
+    "completed_batches": 300,
+    "completed_trials": 86400,
+    "contract_sha256": "2d39a37e661e5470684300ff28af568dfbda3ec8380503181f724577cdcede31",
+    "expected_trials": 86400,
+    "finished_at": "2026-11-16T08:04:47.786242+00:00",
+    "flagged_trials": 0,
+    "output_sha256": "75bbcd4b3b7e4e5e5d9e2cd0e9724b8cdad302935c1c40d34e271ac556152f91",
+    "status": "complete",
+    "total_batches": 300,
+    "valid_trials": 86400
+  },
+  "contract": {
+    "code_sha256": {
+      "build_manifest.py": "01a3654e9bfcc7470bea071bf6983712597da6c0afaa15026ca255676cc288b0",
+      "collect.py": "4dc1ae74241859bd71aed7dc8e1601352f5aac49fde93f3705420d5bc4a8bb3e",
+      "environment/LittleSpoon.usda": "060d47e72fbedd349bf7130eda9581983de5acb9885aaaf94486cfcb2969d3fb",
+      "environment/README.md": "5f79e635d4cc059a4ac9fe493b7cdb6e65ff3aca0333d6f753464db0db5513a7",
+      "environment/__init__.py": "6cf6ae429fe39e986229e4cfe7bc179f481ca71ed85389b4ee17bff42a8d897d",
+      "environment/action_protocol.py": "27f0628755ba8d648f5f57a5f17a8527d1bb70c61679f754e373a82af6bbfc81",
+      "environment/assets/727demo.usd": "05780de3613affa019c1d4bb9f1f4aa9dce898e2b3253db18a7c936a090b991a",
+      "environment/assets/SimSpoon.usd": "9d27dbcef64ec467f02ad53441d9c1bc2206f3c235e4a7a6a05261dc3a6c25c4",
+      "environment/contact_pair_friction.py": "00393596912b5ef41330ecd430c8fece54208deb4d3207bd88974baf2534ce36",
+      "environment/motion_controller.py": "f00a58c3969739998372ff75cda0e25a1ccbe244e13a3d0813369482ca39e60a",
+      "environment/physics_env.py": "1d588e717bc6de915a0b45c918f5b67e6663c6d3d0a84fc02b8fcde60e7c20d8",
+      "environment/powder_particles.py": "fda22ea40279879bb5715173e369dcc60f21276b8e6eef734f52ac1e54983600",
+      "environment/precision_objective.py": "5ac7be10ace10330d51ec68b0e33a245d75cea749107246b941f145be05e82f2",
+      "environment/refill_protocol.py": "cdcd8d8ef4777ee8d396dc7b26fab8fdd36034641160f2b58c3b85eacf59dd5c",
+      "environment/rigid_powder_contact.py": "2f7fefafb40f1e9c07df1009d6b4ec84f57967b6eba3e5322f1868435bd2ba21",
+      "environment/rigid_powder_particles.py": "2f33c020b6525088c36fcd63216390b9693b48ed6efadef82bea8899f5cc0295",
+      "gpu_selection.py": "561ab8d207a4443aa2af8afde4d3fd1fc55a66c0762fe090fe1720a6beef3270",
+      "protocol.py": "cccc5d49a8cebd8dfac66af25764a422032383363353bb533e6e0d76ec9641d6",
+      "worker.py": "15d0c6e739d18759db5498d9dc5b00383ecb24a487d95e3d9cfb0d1302f9592e"
+    },
+    "combinations": 3600,
+    "envs_per_gpu": 12,
+    "manifest_sha256": "1baf3ebd613c6e4506af86a2d6527e30920759aa37103a2c22c16e3fad1e8758",
+    "protocol": {
+      "actions": [
+        {
+          "action_id": "v10_i00",
+          "incline_deg": 0,
+          "shake_mm": 8,
+          "shake_speed_factor": 0.1
+        },
+        {
+          "action_id": "v10_i05",
+          "incline_deg": 5,
+          "shake_mm": 8,
+          "shake_speed_factor": 0.1
+        },
+        {
+          "action_id": "v10_i10",
+          "incline_deg": 10,
+          "shake_mm": 8,
+          "shake_speed_factor": 0.1
+        },
+        {
+          "action_id": "v10_i15",
+          "incline_deg": 15,
+          "shake_mm": 8,
+          "shake_speed_factor": 0.1
+        },
+        {
+          "action_id": "v15_i05",
+          "incline_deg": 5,
+          "shake_mm": 8,
+          "shake_speed_factor": 0.15
+        },
+        {
+          "action_id": "v15_i10",
+          "incline_deg": 10,
+          "shake_mm": 8,
+          "shake_speed_factor": 0.15
+        },
+        {
+          "action_id": "v15_i15",
+          "incline_deg": 15,
+          "shake_mm": 8,
+          "shake_speed_factor": 0.15
+        },
+        {
+          "action_id": "v15_i20",
+          "incline_deg": 20,
+          "shake_mm": 8,
+          "shake_speed_factor": 0.15
+        }
+      ],
+      "density_kg_m3": 2000.0,
+      "incline_speed_factor": 0.15,
+      "independent_refill": true,
+      "initial_drop_settle_time_s": 0.5,
+      "initial_preparation_roll_degrees": 15.0,
+      "initial_preparation_roll_speed_factor": 0.25,
+      "normalization": {
+        "incline_deg": [
+          0,
+          30
+        ],
+        "order": [
+          "incline",
+          "shake",
+          "speed",
+          "retention"
+        ],
+        "shake_mm": [
+          2,
+          16
+        ],
+        "speed_factor": [
+          0.1,
+          0.25
+        ]
+      },
+      "numerical_mass_scale": 50.0,
+      "particle_count": 1560,
+      "particle_radius_m": 0.00015,
+      "repeats": 3,
+      "restore_pitch_deg": -3.0,
+      "restore_speed_factor": 0.15,
+      "seed": 20261116,
+      "settle_time_s_by_stage": {
+        "incline": 0.0,
+        "restore": 0.5,
+        "shake": 0.0
+      },
+      "shake_direction": "negative_x_round_trip",
+      "terminal_roll": false,
+      "version": "plate4_1200x3_shake8_nohold_v1"
+    },
+    "smoke": false,
+    "steps": [
+      {
+        "action_id": "v10_i00",
+        "incline_deg": 0,
+        "repeat_index": 0,
+        "shake_mm": 8,
+        "shake_speed_factor": 0.1,
+        "step_id": "v10_i00_r0"
+      },
+      {
+        "action_id": "v10_i00",
+        "incline_deg": 0,
+        "repeat_index": 1,
+        "shake_mm": 8,
+        "shake_speed_factor": 0.1,
+        "step_id": "v10_i00_r1"
+      },
+      {
+        "action_id": "v10_i00",
+        "incline_deg": 0,
+        "repeat_index": 2,
+        "shake_mm": 8,
+        "shake_speed_factor": 0.1,
+        "step_id": "v10_i00_r2"
+      },
+      {
+        "action_id": "v10_i05",
+        "incline_deg": 5,
+        "repeat_index": 0,
+        "shake_mm": 8,
+        "shake_speed_factor": 0.1,
+        "step_id": "v10_i05_r0"
+      },
+      {
+        "action_id": "v10_i05",
+        "incline_deg": 5,
+        "repeat_index": 1,
+        "shake_mm": 8,
+        "shake_speed_factor": 0.1,
+        "step_id": "v10_i05_r1"
+      },
+      {
+        "action_id": "v10_i05",
+        "incline_deg": 5,
+        "repeat_index": 2,
+        "shake_mm": 8,
+        "shake_speed_factor": 0.1,
+        "step_id": "v10_i05_r2"
+      },
+      {
+        "action_id": "v10_i10",
+        "incline_deg": 10,
+        "repeat_index": 0,
+        "shake_mm": 8,
+        "shake_speed_factor": 0.1,
+        "step_id": "v10_i10_r0"
+      },
+      {
+        "action_id": "v10_i10",
+        "incline_deg": 10,
+        "repeat_index": 1,
+        "shake_mm": 8,
+        "shake_speed_factor": 0.1,
+        "step_id": "v10_i10_r1"
+      },
+      {
+        "action_id": "v10_i10",
+        "incline_deg": 10,
+        "repeat_index": 2,
+        "shake_mm": 8,
+        "shake_speed_factor": 0.1,
+        "step_id": "v10_i10_r2"
+      },
+      {
+        "action_id": "v10_i15",
+        "incline_deg": 15,
+        "repeat_index": 0,
+        "shake_mm": 8,
+        "shake_speed_factor": 0.1,
+        "step_id": "v10_i15_r0"
+      },
+      {
+        "action_id": "v10_i15",
+        "incline_deg": 15,
+        "repeat_index": 1,
+        "shake_mm": 8,
+        "shake_speed_factor": 0.1,
+        "step_id": "v10_i15_r1"
+      },
+      {
+        "action_id": "v10_i15",
+        "incline_deg": 15,
+        "repeat_index": 2,
+        "shake_mm": 8,
+        "shake_speed_factor": 0.1,
+        "step_id": "v10_i15_r2"
+      },
+      {
+        "action_id": "v15_i05",
+        "incline_deg": 5,
+        "repeat_index": 0,
+        "shake_mm": 8,
+        "shake_speed_factor": 0.15,
+        "step_id": "v15_i05_r0"
+      },
+      {
+        "action_id": "v15_i05",
+        "incline_deg": 5,
+        "repeat_index": 1,
+        "shake_mm": 8,
+        "shake_speed_factor": 0.15,
+        "step_id": "v15_i05_r1"
+      },
+      {
+        "action_id": "v15_i05",
+        "incline_deg": 5,
+        "repeat_index": 2,
+        "shake_mm": 8,
+        "shake_speed_factor": 0.15,
+        "step_id": "v15_i05_r2"
+      },
+      {
+        "action_id": "v15_i10",
+        "incline_deg": 10,
+        "repeat_index": 0,
+        "shake_mm": 8,
+        "shake_speed_factor": 0.15,
+        "step_id": "v15_i10_r0"
+      },
+      {
+        "action_id": "v15_i10",
+        "incline_deg": 10,
+        "repeat_index": 1,
+        "shake_mm": 8,
+        "shake_speed_factor": 0.15,
+        "step_id": "v15_i10_r1"
+      },
+      {
+        "action_id": "v15_i10",
+        "incline_deg": 10,
+        "repeat_index": 2,
+        "shake_mm": 8,
+        "shake_speed_factor": 0.15,
+        "step_id": "v15_i10_r2"
+      },
+      {
+        "action_id": "v15_i15",
+        "incline_deg": 15,
+        "repeat_index": 0,
+        "shake_mm": 8,
+        "shake_speed_factor": 0.15,
+        "step_id": "v15_i15_r0"
+      },
+      {
+        "action_id": "v15_i15",
+        "incline_deg": 15,
+        "repeat_index": 1,
+        "shake_mm": 8,
+        "shake_speed_factor": 0.15,
+        "step_id": "v15_i15_r1"
+      },
+      {
+        "action_id": "v15_i15",
+        "incline_deg": 15,
+        "repeat_index": 2,
+        "shake_mm": 8,
+        "shake_speed_factor": 0.15,
+        "step_id": "v15_i15_r2"
+      },
+      {
+        "action_id": "v15_i20",
+        "incline_deg": 20,
+        "repeat_index": 0,
+        "shake_mm": 8,
+        "shake_speed_factor": 0.15,
+        "step_id": "v15_i20_r0"
+      },
+      {
+        "action_id": "v15_i20",
+        "incline_deg": 20,
+        "repeat_index": 1,
+        "shake_mm": 8,
+        "shake_speed_factor": 0.15,
+        "step_id": "v15_i20_r1"
+      },
+      {
+        "action_id": "v15_i20",
+        "incline_deg": 20,
+        "repeat_index": 2,
+        "shake_mm": 8,
+        "shake_speed_factor": 0.15,
+        "step_id": "v15_i20_r2"
+      }
+    ]
+  },
+  "candidate_count": 3600,
+  "base_powders": 1200,
+  "trials": 86400,
+  "aor_range": [
+    25.00155387054984,
+    39.86175817933738
+  ],
+  "aor_bin_counts": {
+    "25-30": 1200,
+    "30-35": 1200,
+    "35-40": 1200
+  },
+  "archive": "/data/260010243/Powder_Probe_Plate4_1200x3_20261116/analysis_exports/complete_candidates_final_20261116.jsonl.gz",
+  "archive_sha256": "d423724683696fccb9eea2da4518e12c4e0688ebada11065509df0943d764a51",
+  "checks": [
+    "source SHA256",
+    "manifest SHA256",
+    "unique complete action grid",
+    "finite masses and ratios",
+    "valid trials",
+    "repeat seeds",
+    "no hold after incline or shake",
+    "restore settle 0.5s"
+  ]
+}

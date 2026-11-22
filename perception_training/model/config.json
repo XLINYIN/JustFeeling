@@ -1,0 +1,91 @@
+{
+  "contract": {
+    "model_version": "feeling_set_v2_five_probe_lowangle_aor_dynamic_pair_v1",
+    "metadata": {
+      "archive_sha256": "d423724683696fccb9eea2da4518e12c4e0688ebada11065509df0943d764a51",
+      "merged_source_sha256": "75bbcd4b3b7e4e5e5d9e2cd0e9724b8cdad302935c1c40d34e271ac556152f91",
+      "combinations": 3600,
+      "base_powders": 1200,
+      "repeats_per_action": 3,
+      "selected_trials": 54000,
+      "features": [
+        "incline_deg/30",
+        "(shake_mm-2)/14",
+        "(speed_factor-0.10)/0.15",
+        "retention_ratio"
+      ],
+      "targets": [
+        "aor_deg",
+        "powder_dynamic_friction",
+        "spoon_dynamic_friction"
+      ],
+      "actions": [
+        [
+          0.1,
+          0.0
+        ],
+        [
+          0.1,
+          5.0
+        ],
+        [
+          0.1,
+          10.0
+        ],
+        [
+          0.15,
+          5.0
+        ],
+        [
+          0.15,
+          10.0
+        ]
+      ]
+    },
+    "split_sha256": "a039ae3d4ba6090a7db5265c2eb0fe03bb11fbde795149b439f5a6f0746a27f8",
+    "source_sha256": {
+      "model.py": "66f3f7db4a9b84f909216cf1e074127d5c679a8f1b632422f50f06aefffc7645",
+      "data.py": "1e3db51f2a5f9648a3866dd4f6f12fe77c7ee8b9d16fb9f95a56eadd2a265a30",
+      "train.py": "ea536d5255257f9f0e1650b129aed27635b12b497f5837dbe22b8d032bcbbec1"
+    },
+    "model_config": {
+      "hidden_dim": 256,
+      "latent_dim": 16,
+      "feature_dim": 4,
+      "target_min": [
+        25.0,
+        0.0,
+        0.0
+      ],
+      "target_max": [
+        40.0,
+        2.200000047683716,
+        0.8500000238418579
+      ]
+    },
+    "epochs": 150,
+    "batch_size": 64,
+    "lr": 0.001,
+    "seed": 20261116,
+    "consistency_weight": 0.05,
+    "eval_draws": 16,
+    "loss": "Equal-weight SmoothL1 after fixed physical range normalization + two-view latent consistency",
+    "selection": "Lowest validation supervised loss; test used only after checkpoint selection"
+  },
+  "device": "cuda:0",
+  "torch_version": "2.10.0+cu128",
+  "counts": {
+    "train": {
+      "combinations": 2160,
+      "base_powders": 720
+    },
+    "validation": {
+      "combinations": 720,
+      "base_powders": 240
+    },
+    "test": {
+      "combinations": 720,
+      "base_powders": 240
+    }
+  }
+}

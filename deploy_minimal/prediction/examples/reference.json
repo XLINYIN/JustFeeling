@@ -1,0 +1,61 @@
+{
+  "note": "SIMULATION reference only; do not use as a real powder prior",
+  "observations": [
+    {
+      "incline_deg": 0,
+      "shake_mm": 8,
+      "shake_speed_factor": 0.1,
+      "retention_ratio": 0.9913907578748542
+    },
+    {
+      "incline_deg": 5,
+      "shake_mm": 8,
+      "shake_speed_factor": 0.1,
+      "retention_ratio": 0.6792328070423672
+    },
+    {
+      "incline_deg": 10,
+      "shake_mm": 8,
+      "shake_speed_factor": 0.1,
+      "retention_ratio": 0.0
+    },
+    {
+      "incline_deg": 5,
+      "shake_mm": 8,
+      "shake_speed_factor": 0.15,
+      "retention_ratio": 0.3291307042913547
+    },
+    {
+      "incline_deg": 10,
+      "shake_mm": 8,
+      "shake_speed_factor": 0.15,
+      "retention_ratio": 0.0
+    }
+  ],
+  "expected": {
+    "latent": [
+      0.24280086159706116,
+      0.06885296106338501,
+      -0.15741831064224243,
+      0.04482404887676239,
+      -0.15709494054317474,
+      0.19261203706264496,
+      -0.3868810832500458,
+      0.036873649805784225,
+      0.0738425925374031,
+      0.06941235065460205,
+      0.22720521688461304,
+      0.09620575606822968,
+      0.3122239112854004,
+      0.010028079152107239,
+      -0.24307343363761902,
+      -0.2637302279472351
+    ],
+    "predicted_aor": 32.88664627075195,
+    "powder_dynamic_friction": 0.5864895582199097,
+    "spoon_dynamic_friction": 0.11368922144174576,
+    "history_count": 5,
+    "model_version": "feeling_set_v2_five_probe_lowangle_aor_dynamic_pair_v1",
+    "perception_source_sha256": "624cc51da4588667ca447ce8313c008e6b7fabe8ef76ed0d2ccb62ea0ca3a84a"
+  }
+}
