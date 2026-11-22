@@ -12,3 +12,7 @@
 真机部署时，把本分支的 `deploy_minimal/weighting` 与[感知分支](https://github.com/XLINYIN/JustFeeling/tree/0p3mm-original/perception)的 `deploy_minimal/prediction` 放在同一级。终端输入期望投放到接料秤的质量，单位 g。称量端使用完整五动作感知生成的 FeelingResult.json，速度与角度均使用确定性输出。
 
 完整检查点 SHA-256 为 `717d3c660c430682dcfc7412f2ba7ca4252263f6c6d41837e8c7bb2573205611`，部署 Actor 为 `129586f94a8f5b9b10ae4cb004a58ed3eeaa44ae52ae6f04f263bd8ba8e9cc5c`。
+
+## 真机称量结果
+
+[NaCl、SiO₂、SiC 的 20 mg 投放误差（每种 5 次）](results/hardware_20mg_nacl_sio2_sic.md)
