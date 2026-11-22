@@ -8,6 +8,7 @@ broadcasts the updated policy back to all samplers.
 
 from __future__ import annotations
 
+from dataclasses import asdict
 import argparse
 import datetime as dt
 import json
@@ -94,47 +95,8 @@ def _broadcast_optimizer(optimizer, dist, rank: int) -> None:
 
 
 def _central_update(agent) -> dict[str, float]:
-    """Perform one SAC update on the central rank's global replay buffer."""
-    import torch
-    import torch.nn.functional as F
-    from sac_networks import soft_update
-
-    batch = agent.replay.sample(agent.config.batch_size, agent.device)
-    observations = agent._scale(batch.observations)
-    next_observations = agent._scale(batch.next_observations)
-
-    with torch.no_grad():
-        next_policy = agent.actor.sample(next_observations)
-        target_q1, target_q2 = agent.target_critic(next_observations, next_policy.action)
-        target_q = torch.minimum(target_q1, target_q2) - agent.alpha.detach() * next_policy.log_prob
-        q_target = batch.rewards + agent.config.gamma * (1.0 - batch.dones) * target_q
-
-    q1, q2 = agent.critic(observations, batch.actions)
-    critic_loss = F.smooth_l1_loss(q1, q_target) + F.smooth_l1_loss(q2, q_target)
-    agent.critic_optimizer.zero_grad(set_to_none=True)
-    critic_loss.backward()
-    agent.critic_optimizer.step()
-
-    policy = agent.actor.sample(observations)
-    policy_q1, policy_q2 = agent.critic(observations, policy.action)
-    policy_q = torch.minimum(policy_q1, policy_q2)
-    actor_loss = (agent.alpha.detach() * policy.log_prob - policy_q).mean()
-    agent.actor_optimizer.zero_grad(set_to_none=True)
-    actor_loss.backward()
-    agent.actor_optimizer.step()
-
-    alpha_loss = agent.update_temperature(policy.log_prob)
-
-    soft_update(agent.target_critic, agent.critic, agent.config.tau)
-    agent.gradient_steps += 1
-    return {
-        "critic_loss": float(critic_loss.detach().cpu()),
-        "actor_loss": float(actor_loss.detach().cpu()),
-        "alpha_loss": float(alpha_loss.detach().cpu()),
-        "alpha": float(agent.alpha.detach().cpu()),
-        "mean_q1": float(q1.detach().mean().cpu()),
-        "mean_q2": float(q2.detach().mean().cpu()),
-    }
+    """All launch paths use the same exact-enumeration Hybrid SAC update."""
+    return agent.update()
 
 
 def _gather_transitions(dist, rank: int, world_size: int, payload):
@@ -145,6 +107,7 @@ def _gather_transitions(dist, rank: int, world_size: int, payload):
 
 
 def main() -> None:
+    from environment.action_protocol import decode_powder_action
     import numpy as np
     import torch
     import torch.distributed as dist
@@ -775,6 +738,8 @@ def main() -> None:
                             "observation_mass_channels": observations[env_id, :3].tolist(),
                             "next_observation_mass_channels": next_observations[env_id, :3].tolist(),
                             "action": actions[env_id].tolist(),
+                            "action_encoding": "speed_mode,angle_fraction",
+                            "physical_action": asdict(decode_powder_action(actions[env_id])),
                             "local_environment_steps": agent.environment_steps,
                             "global_environment_steps": global_environment_steps,
                             "gradient_steps": agent.gradient_steps,
@@ -812,7 +777,7 @@ def main() -> None:
                     transition_errors,
                 ) if not local_batch_done else (
                     np.empty((0, observation_dim), dtype=np.float32),
-                    np.empty((0, 3), dtype=np.float32),
+                    np.empty((0, 2), dtype=np.float32),
                     np.empty((0,), dtype=np.float32),
                     np.empty((0, observation_dim), dtype=np.float32),
                     np.empty((0,), dtype=bool),

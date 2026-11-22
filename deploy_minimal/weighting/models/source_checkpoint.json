@@ -1,0 +1,21 @@
+{
+  "checkpoint": "/data/260010243/JustFeeling_hybrid8mm_v015_0_10_drop20_20261118/configs/../runs/train_4x12/checkpoints/sac_shared_stage0_best.pt",
+  "checkpoint_sha256": "717d3c660c430682dcfc7412f2ba7ca4252263f6c6d41837e8c7bb2573205611",
+  "saved_at": "2026-11-17T21:33:36.336797+00:00",
+  "gradient_steps": 12954,
+  "environment_steps": 13434,
+  "replay_size": 13434,
+  "selection": {
+    "curriculum_stage": 0,
+    "mean_error": 0.057842736577285905,
+    "median_error": 0.016483863815665245,
+    "window_tasks": 200,
+    "success_count": 121,
+    "error_basis": "reset_initial_mass",
+    "selection_basis": "rolling_stochastic_training_tasks_not_independent_evaluation"
+  },
+  "saved_at_beijing": "2026-11-18 05:33:36 +08:00",
+  "metrics_kind": "200 stochastic training tasks; not independent deterministic evaluation",
+  "perception_source_sha256": "624cc51da4588667ca447ce8313c008e6b7fabe8ef76ed0d2ccb62ea0ca3a84a",
+  "actor_export_sha256": "129586f94a8f5b9b10ae4cb004a58ed3eeaa44ae52ae6f04f263bd8ba8e9cc5c"
+}

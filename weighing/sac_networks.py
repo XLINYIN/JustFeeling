@@ -8,7 +8,6 @@ from typing import Sequence
 
 import torch
 from torch import nn
-from torch.distributions import Normal
 
 
 @dataclass(frozen=True)
@@ -60,89 +59,6 @@ class ObservationScaler(nn.Module):
                 f"received {tuple(observation.shape)}"
             )
         return observation * self.scale
-
-
-class SquashedGaussianActor(nn.Module):
-    """SAC actor whose external action is bounded to ``[0, 1]^3``."""
-
-    def __init__(
-        self,
-        observation_dim: int = 8,
-        action_dim: int = 3,
-        hidden_dims: Sequence[int] = (256, 256, 256),
-        log_std_min: float = -20.0,
-        log_std_max: float = 2.0,
-    ):
-        super().__init__()
-        if observation_dim <= 0 or action_dim <= 0:
-            raise ValueError("observation_dim and action_dim must be positive")
-        if log_std_max <= log_std_min:
-            raise ValueError("log_std_max must be greater than log_std_min")
-        self.observation_dim = observation_dim
-        self.action_dim = action_dim
-        self.log_std_min = float(log_std_min)
-        self.log_std_max = float(log_std_max)
-
-        trunk_dims = tuple(int(value) for value in hidden_dims)
-        if not trunk_dims or any(value <= 0 for value in trunk_dims):
-            raise ValueError("hidden_dims must contain positive dimensions")
-        self.trunk = nn.Sequential(
-            _mlp(
-                observation_dim,
-                trunk_dims[:-1],
-                trunk_dims[-1],
-            ),
-            nn.ReLU(),
-        )
-        self.mean = nn.Linear(trunk_dims[-1], action_dim)
-        self.log_std = nn.Linear(trunk_dims[-1], action_dim)
-        nn.init.uniform_(self.mean.weight, -3.0e-3, 3.0e-3)
-        nn.init.uniform_(self.mean.bias, -3.0e-3, 3.0e-3)
-        nn.init.uniform_(self.log_std.weight, -3.0e-3, 3.0e-3)
-        nn.init.uniform_(self.log_std.bias, -3.0e-3, 3.0e-3)
-
-    def forward(
-        self,
-        observation: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        if observation.shape[-1] != self.observation_dim:
-            raise ValueError(
-                f"actor expected observation dimension {self.observation_dim}"
-            )
-        features = self.trunk(observation)
-        mean = self.mean(features)
-        log_std = self.log_std(features).clamp(
-            self.log_std_min,
-            self.log_std_max,
-        )
-        return mean, log_std
-
-    def sample(
-        self,
-        observation: torch.Tensor,
-        *,
-        deterministic: bool = False,
-        with_log_prob: bool = True,
-    ) -> PolicySample:
-        """Sample with reparameterization and transform to ``[0, 1]``."""
-        mean, log_std = self.forward(observation)
-        distribution = Normal(mean, log_std.exp())
-        pre_tanh = mean if deterministic else distribution.rsample()
-        squashed = torch.tanh(pre_tanh)
-        action = 0.5 * (squashed + 1.0)
-        mean_action = 0.5 * (torch.tanh(mean) + 1.0)
-
-        log_prob = None
-        if with_log_prob:
-            epsilon = torch.finfo(action.dtype).eps
-            # dy/dx = 0.5 * (1 - tanh(x)^2) for y in [0, 1].
-            correction = torch.log(1.0 - squashed.square() + epsilon)
-            log_prob = (
-                distribution.log_prob(pre_tanh)
-                - correction
-                + math.log(2.0)
-            ).sum(dim=-1, keepdim=True)
-        return PolicySample(action, log_prob, mean_action)
 
 
 class QNetwork(nn.Module):

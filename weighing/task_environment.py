@@ -28,7 +28,7 @@ class PowderWeighingTaskEnvCfg(PowderWeighingEnvCfg):
     # used by the historical SAC experiments.
     auto_prepare_resets = True
     use_target_ratio = True
-    target_ratio_range = (0.20, 0.80)
+    target_ratio_range = (0.10, 0.60)
 
 
 class PowderWeighingTaskEnv(ParallelPowderWeighingDirectEnv):
@@ -49,3 +49,4 @@ class PowderWeighingTaskEnv(ParallelPowderWeighingDirectEnv):
 
 
 __all__ = ["PowderWeighingTaskEnv", "PowderWeighingTaskEnvCfg"]
+

@@ -1,0 +1,24 @@
+{
+  "status": "passed",
+  "transitions": 132,
+  "updates_initial": 84,
+  "updates_resumed": 132,
+  "same_actor_all_workers": true,
+  "penalized_transitions": 29,
+  "physical_action_bounds": {
+    "0": {
+      "n": 37,
+      "min": 2.325810045003891,
+      "max": 14.901859760284424
+    },
+    "1": {
+      "n": 95,
+      "min": 0.05945920944213867,
+      "max": 9.041710495948792
+    }
+  },
+  "peak_memory_mib": 13126.0,
+  "critical_errors": [],
+  "files_synced": 69,
+  "formal_training_started": false
+}

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 
-CONFIG_VERSION = 7
+CONFIG_VERSION = 11
 REWARD_SCHEMA = "precision_reset_initial_mass_drop20_v2"
 ERROR_BASIS = "reset_initial_mass"
 REWARD_KEYS = (
@@ -19,9 +19,9 @@ REWARD_KEYS = (
 )
 OBSERVATION_DIM = 23
 AOR_MIN_DEG = 25.0
-AOR_MAX_DEG = 45.0
-AOR_HISTORY_MIN = 6
-AOR_HISTORY_MAX = 6
+AOR_MAX_DEG = 40.0
+AOR_HISTORY_MIN = 5
+AOR_HISTORY_MAX = 5
 PARTICLE_COUNT = 1560
 
 
@@ -66,7 +66,7 @@ def load_experiment_config(path: str | Path) -> dict[str, Any]:
             raise ExperimentConfigError(f"missing required path: {key}")
         config[key] = str(resolve_path(config[key], data_root))
 
-    if config.get("physics") != {"contact_model": "independent-powder-spoon-friction-v1", "reset_restore_settle_s": 0.0, "stage_settle_s": 0.5}:
+    if config.get("physics") != {'contact_model': 'independent-powder-spoon-friction-v1', 'reset_restore_settle_s': 0.0, 'stage_settle_s': 0.5, 'incline_settle_s': 0.0, 'shake_settle_s': 0.0}:
         raise ExperimentConfigError("unsupported contact/timing protocol")
     powder = config.get("powder")
     if not isinstance(powder, dict):
@@ -82,7 +82,7 @@ def load_experiment_config(path: str | Path) -> dict[str, Any]:
     if not math.isclose(_finite(aor.get("min_deg"), "aor.min_deg"), AOR_MIN_DEG):
         raise ExperimentConfigError("aor.min_deg must be 25")
     if not math.isclose(_finite(aor.get("max_deg"), "aor.max_deg"), AOR_MAX_DEG):
-        raise ExperimentConfigError("aor.max_deg must be 45")
+        raise ExperimentConfigError("aor.max_deg must be 40")
     history_count = int(aor.get("history_count", -1))
     if not AOR_HISTORY_MIN <= history_count <= AOR_HISTORY_MAX:
         raise ExperimentConfigError(
@@ -95,6 +95,9 @@ def load_experiment_config(path: str | Path) -> dict[str, Any]:
             f"observation.dimension must be {OBSERVATION_DIM}"
         )
 
+    if observation.get('history_encoding') != ['(shake_mm-2)/14','speed_mode','incline_deg/20']:
+        raise ExperimentConfigError('hybrid history encoding mismatch')
+
     target = config.get("target")
     if not isinstance(target, dict):
         raise ExperimentConfigError("missing target configuration")
@@ -103,8 +106,8 @@ def load_experiment_config(path: str | Path) -> dict[str, Any]:
     tolerance = _finite(target.get("success_tolerance"), "target.success_tolerance")
     if not 0.0 < target_low < target_high < 1.0:
         raise ExperimentConfigError("target ratio range must satisfy 0 < min < max < 1")
-    if not math.isclose(target_low, 0.20) or not math.isclose(target_high, 0.80):
-        raise ExperimentConfigError("target ratio range must be exactly [0.20, 0.80]")
+    if not math.isclose(target_low, 0.10) or not math.isclose(target_high, 0.60):
+        raise ExperimentConfigError("target ratio range must be exactly [0.10, 0.60]")
     if not 0.0 < tolerance < 1.0:
         raise ExperimentConfigError("target.success_tolerance must be in (0, 1)")
     for section in ("observation", "target", "reward", "curriculum"):
@@ -113,15 +116,9 @@ def load_experiment_config(path: str | Path) -> dict[str, Any]:
     if target.get("quantity") != "mass_remaining_on_spoon":
         raise ExperimentConfigError("target.quantity must be mass_remaining_on_spoon")
     action = config.get("action", {})
-    expected_action = {
-        "dimension": 3, "shake_distance_mm": [2.0, 12.0],
-        "speed_factor": [0.1, 0.2], "incline_degrees": [0.0, 20.0],
-        "roll_executed": True, "fixed_end_roll_degrees": 5.0,
-        "fixed_end_roll_speed_factor": 0.15, "fixed_incline_speed_factor": 0.15,
-        "fixed_restore_speed_factor": 0.15, "gating": "none",
-    }
+    expected_action = {'dimension': 2, 'shake_distance_mm': 8.0, 'speed_factor': [0.1, 0.15], 'roll_executed': True, 'gating': 'none', 'fixed_end_roll_degrees': 5.0, 'fixed_end_roll_speed_factor': 0.15, 'fixed_incline_speed_factor': 0.15, 'fixed_restore_speed_factor': 0.15, 'type': 'categorical_speed_conditional_angle_v1', 'encoding': ['speed_mode', 'angle_fraction'], 'incline_degrees_by_mode': [[0.0, 15.0], [0.0, 10.0]]}
     if action != expected_action:
-        raise ExperimentConfigError("action protocol must be the uniform 2-12 mm, 0-20 degree precision protocol")
+        raise ExperimentConfigError("hybrid action contract mismatch")
 
     reward = config.get("reward")
     if not isinstance(reward, dict):
@@ -134,16 +131,17 @@ def load_experiment_config(path: str | Path) -> dict[str, Any]:
     if not 0 < _finite(reward["step_drop_limit"], "reward.step_drop_limit") < 1:
         raise ExperimentConfigError("reward.step_drop_limit must be in (0, 1)")
 
-    if config.get("termination") != {"type": "action_budget", "max_actions": 5}:
-        raise ExperimentConfigError("task must use a five-action budget")
+    if config.get("termination") != {"type": "action_budget", "max_actions": 10}:
+        raise ExperimentConfigError("task must use a ten-action budget")
     if observation.get("fields") != list(observation_schema()):
         raise ExperimentConfigError("observation fields do not match the 23-D protocol")
 
     training = config.get("training")
     if not isinstance(training, dict):
         raise ExperimentConfigError("missing training configuration")
-    if training.get("fixed_alpha") is not None and _finite(training["fixed_alpha"], "training.fixed_alpha") <= 0:
-        raise ExperimentConfigError("training.fixed_alpha must be positive")
+    for name in ('alpha_continuous','alpha_discrete'):
+        if _finite(training.get(name), name) <= 0:
+            raise ExperimentConfigError('hybrid entropy coefficients must be positive')
     for key in ("checkpoint", "log_dir"):
         if key not in training:
             raise ExperimentConfigError(f"missing training.{key}")
@@ -183,8 +181,9 @@ def make_sac_config(config: dict[str, Any]):
     """Share the same checkpoint contract between training and visualization."""
     from sac_agent import SACConfig
     return SACConfig(
-        observation_dim=int(config["observation"]["dimension"]), action_dim=3, target_entropy=-3.0,
-        fixed_alpha=config["training"].get("fixed_alpha"),
+        observation_dim=int(config["observation"]["dimension"]), action_dim=2,
+        alpha_continuous=config["training"]["alpha_continuous"],
+        alpha_discrete=config["training"]["alpha_discrete"],
         mass_reference_kg=1.0, reward_schema=REWARD_SCHEMA,
         training_protocol=training_protocol(config),
         learning_starts=int(config["training"]["learning_starts"]),
@@ -219,5 +218,5 @@ def observation_schema() -> tuple[str, ...]:
         "last_shake_speed",
         "last_shake_incline",
         "latent_z_16",
-        "requested_action_index_ratio_5",
+        "requested_action_index_ratio_10",
     )

@@ -12,7 +12,7 @@ import torch
 
 def compute_precision_objective(
     mass_before, mass_after, target_mass, initial_mass, timeout,
-    *, tolerance=0.02, progress_weight=1.0, step_cost=0.005,
+    *, tolerance=0.02, progress_weight=1.0, step_cost=0.002,
     success_bonus=1.0, precision_bonus=2.0, overshoot_penalty=2.0,
     overshoot_error_weight=1.0, timeout_penalty=2.0,
     timeout_error_weight=1.0, step_drop_limit=0.20, step_drop_weight=2.0,

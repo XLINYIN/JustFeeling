@@ -226,3 +226,4 @@ def create_powder_particles(
         f"{friction * particle_friction_scale}"
     )
     return points
+

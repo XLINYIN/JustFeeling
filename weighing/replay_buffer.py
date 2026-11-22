@@ -68,6 +68,9 @@ class ReplayBuffer:
         if action_array.shape != (self.action_dim,):
             raise ValueError("action has the wrong shape")
 
+        if not np.isfinite(action_array).all() or action_array[0] not in (0.,1.) or not 0 <= action_array[1] <= 1:
+            raise ValueError('replay requires an executed hybrid mode and bounded angle')
+
         index = self._position
         self._observations[index] = observation_array
         self._actions[index] = action_array

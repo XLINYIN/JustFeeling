@@ -1,4 +1,4 @@
-"""23-D policy state: six task channels, latent16, requested action index / 5."""
+"""23-D policy state: six task channels, latent16, requested action index / 10."""
 from __future__ import annotations
 import numpy as np
 import torch
@@ -8,7 +8,7 @@ OBSERVATION_DIM = 23
 OBSERVATION_FIELDS = (
     "current_mass_ratio", "target_mass_ratio", "last_action_mass_drop_ratio",
     "last_shake_amplitude", "last_shake_speed", "last_shake_incline",
-    "latent_z_16", "requested_action_index_ratio_5",
+    "latent_z_16", "requested_action_index_ratio_10",
 )
 
 def ratio_observation_dim(latent_dim=LATENT_DIM, include_logvar=False, include_history_count=True):
@@ -34,7 +34,7 @@ class RatioObservationBuilder:
         z = np.asarray(latent_z, dtype=np.float32)
         if raw.shape[-1] != 8 or z.shape != raw.shape[:-1] + (16,):
             raise ValueError("expected raw8 and matching latent16")
-        # raw = [current/M0, target/M0, drop/M0, AoR, action3, next index/5].
+        # raw = [current/M0, target/M0, drop/M0, AoR, action3, next index/10].
         return validate_observation(np.concatenate((raw[..., :3], raw[..., 4:7], z, raw[..., 7:8]), axis=-1))
 
 def validate_observation(observation):
@@ -50,9 +50,9 @@ def validate_observation(observation):
     values[..., 1] = np.clip(values[..., 1], 0., 1.)
     if np.any(values[..., 3:6] < 0.) or np.any(values[..., 3:6] > 1.):
         raise ValueError("action history must be in [0, 1]")
-    index = values[..., -1] * 5.
-    if np.any(index < 1.) or np.any(index > 5.) or not np.allclose(index, np.rint(index), atol=1.e-6, rtol=0):
-        raise ValueError("requested action index must be 0.2, 0.4, 0.6, 0.8 or 1")
+    index = values[..., -1] * 10.
+    if np.any(index < 1.) or np.any(index > 10.) or not np.allclose(index, np.rint(index), atol=1.e-6, rtol=0):
+        raise ValueError("requested action index must be 0.1, 0.2, ..., 1.0")
     # Preserve measured negative drop as evidence of a mass-increase anomaly;
     # the environment/worker flags it explicitly rather than silently clipping.
     return values

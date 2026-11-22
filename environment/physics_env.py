@@ -31,6 +31,7 @@ from isaaclab_physx.physics import PhysxCfg, PhysxManager
 from .contact_pair_friction import SURFACE_FIELDS, bind_contact_pair_friction, inspect_contact_pair_friction, resolve_contact_pair_friction
 from .action_protocol import decode_powder_action
 from .precision_objective import compute_precision_objective
+from .action_protocol import action_history
 from .motion_controller import (
     MotionCommand,
     MotionKind,
@@ -167,8 +168,8 @@ class PowderWeighingEnvCfg(DirectRLEnvCfg):
     decimation = 4
     episode_length_s = 10.0
     # [shake_amplitude, shake_speed, shake_incline]; fixed Roll is internal.
-    action_space = 3
-    max_policy_actions: int = 5
+    action_space = 2
+    max_policy_actions: int = 10
     observation_space = 8
     state_space = 0
 
@@ -271,7 +272,7 @@ class PowderWeighingEnvCfg(DirectRLEnvCfg):
     target_mass_range_mg: tuple[float, float] = (200.0, 400.0)
     # Sample remaining-mass targets only after preparation has measured M0.
     # This reference stays fixed throughout the complete weighing task.
-    target_ratio_range: tuple[float, float] = (0.20, 0.80)
+    target_ratio_range: tuple[float, float] = (0.10, 0.60)
     use_target_ratio: bool = True
     # Optional independent RNG seed for target sampling.  A negative value
     # keeps the historical behavior of deriving it from ``seed``.  The
@@ -293,7 +294,7 @@ class PowderWeighingEnvCfg(DirectRLEnvCfg):
     reward_success_bonus: float = 1.0
     reward_overshoot_penalty: float = 2.0
     reward_progress_weight: float = 1.0
-    reward_step_cost: float = 0.005
+    reward_step_cost: float = 0.002
     reward_precision_bonus: float = 2.0
     reward_overshoot_error_weight: float = 1.0
     reward_timeout_penalty: float = 2.0
@@ -418,13 +419,13 @@ class PowderWeighingDirectEnv(DirectRLEnv):
     def step(self, action: torch.Tensor):
         """Execute Incline, Shake, pitch restoration, then a fixed terminal Roll.
 
-        Three policy outputs; the terminal Roll uses a fixed amplitude.
+        Hybrid speed/angle action; the terminal Roll uses a fixed amplitude.
         """
         normalized_action = action.detach().to(
             device=self.device,
             dtype=torch.float32,
         )
-        expected_shape = (self.num_envs, 3)
+        expected_shape = (self.num_envs, 2)
         if tuple(normalized_action.shape) != expected_shape:
             raise ValueError(
                 f"policy action must have shape {expected_shape}, "
@@ -433,7 +434,7 @@ class PowderWeighingDirectEnv(DirectRLEnv):
         decoded = decode_powder_action(
             normalized_action[0].cpu().numpy()
         )
-        self._last_policy_action.copy_(normalized_action)
+        self._last_policy_action.copy_(torch.tensor([action_history(row) for row in normalized_action.detach().cpu().numpy()], device=self.device))
 
         default_pitch_degrees = float(
             self.cfg.initial_spoon_rpy_degrees[1]
@@ -831,7 +832,7 @@ class PowderWeighingDirectEnv(DirectRLEnv):
             raise ValueError("max_env_steps must be positive")
 
         zero_action = torch.zeros(
-            (self.num_envs, 3),
+            (self.num_envs, 2),
             dtype=torch.float32,
             device=self.device,
         )
@@ -2173,7 +2174,7 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
             raise ValueError("max_env_steps must be positive")
 
         zero_action = torch.zeros(
-            (self.num_envs, 3), dtype=torch.float32, device=self.device
+            (self.num_envs, 2), dtype=torch.float32, device=self.device
         )
         last_result = None
         completed = False
@@ -2220,13 +2221,13 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
     def step(self, action: torch.Tensor):
         """Execute batched Incline, Shake, pitch restoration, then fixed Roll.
 
-        The action has three control channels. Reward and termination are
+        The action is [speed_mode, angle_fraction]. Reward and termination are
         evaluated only after the fixed terminal Roll and its settling time.
         """
         normalized_action = action.detach().to(
             device=self.device, dtype=torch.float32
         )
-        expected_shape = (self.num_envs, 3)
+        expected_shape = (self.num_envs, 2)
         if tuple(normalized_action.shape) != expected_shape:
             raise ValueError(
                 f"policy action must have shape {expected_shape}, "
@@ -2248,21 +2249,21 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
             self.get_powder_metrics(force_refresh=True).mass_on_spoon_kg
         )
         self._precision_result = None
-        self._last_policy_action.copy_(normalized_action)
+        self._last_policy_action.copy_(torch.tensor([action_history(row) for row in normalized_action.detach().cpu().numpy()], device=self.device))
         default_pitch = float(self.cfg.initial_spoon_rpy_degrees[1])
         stages = (
             (
                 MotionKind.INCLINE,
                 [item.shake_incline_degrees for item in decoded],
                 float(self.cfg.policy_incline_speed_factor),
-                float(self.cfg.macro_settle_time_s),
+                0.0,
                 False,
             ),
             (
                 MotionKind.SHAKE,
                 [-item.shake_distance_m for item in decoded],
                 [item.shake_speed_factor for item in decoded],
-                float(self.cfg.macro_settle_time_s),
+                0.0,
                 False,
             ),
             (
@@ -2427,7 +2428,7 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
             env_ids=ids,
         )
         zero_action = torch.zeros(
-            (self.num_envs, 3), dtype=torch.float32, device=self.device
+            (self.num_envs, 2), dtype=torch.float32, device=self.device
         )
         step_limit = int(self.cfg.macro_max_env_steps)
         for internal_steps in range(1, step_limit + 1):
@@ -2898,7 +2899,7 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
         self._last_evaluated_observation.copy_(self._build_policy_observation(
             metrics.mass_on_spoon_kg, mask_pending=False
         ))
-        # The five-action budget is an intrinsic terminal condition (no bootstrap).
+        # The ten-action budget is an intrinsic terminal condition (no bootstrap).
         return success | overshoot | timeout, torch.zeros_like(timeout)
 
     def _reset_idx(self, env_ids: Sequence[int] | torch.Tensor | None) -> None:
@@ -3685,7 +3686,7 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
                 settle_time_s=settle_time_s,
             )
             zero_action = torch.zeros(
-                (self.num_envs, 3), dtype=torch.float32, device=self.device
+                (self.num_envs, 2), dtype=torch.float32, device=self.device
             )
             for internal_step in range(1, step_limit + 1):
                 last_result = super().step(zero_action)

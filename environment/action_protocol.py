@@ -1,6 +1,6 @@
 """Decode the normalized continuous action used by the SAC policy.
 
-Three policy outputs control Shake distance, Shake speed and Incline angle.
+Two policy coordinates select speed mode and its conditional Incline angle.
 The environment appends a fixed 5-degree Roll, with no policy Roll output.
 """
 
@@ -12,14 +12,14 @@ from typing import Sequence
 import numpy as np
 
 
-SHAKE_MIN_DISTANCE_M = 0.002
-SHAKE_MAX_DISTANCE_M = 0.012
+SHAKE_MIN_DISTANCE_M = 0.008
+SHAKE_MAX_DISTANCE_M = 0.008
 SHAKE_MIN_SPEED_FACTOR = 0.1
-SHAKE_MAX_SPEED_FACTOR = 0.2
+SHAKE_MAX_SPEED_FACTOR = 0.15
 SHAKE_LEVEL_INCLINE_DEGREES = 0.0
 # The large-spoon USD points its bowl along local +X.  With the pose
 # convention used by the controller, positive pitch therefore lowers the tip.
-SHAKE_MAX_DOWNWARD_INCLINE_DEGREES = 20.0
+SHAKE_MAX_DOWNWARD_INCLINE_DEGREES = 15.0
 
 
 @dataclass(frozen=True)
@@ -73,44 +73,22 @@ def decode_probe_action(action: Sequence[float] | np.ndarray) -> ProbeAction:
     )
 
 
-def decode_powder_action(
-    action: Sequence[float] | np.ndarray,
-) -> DecodedPowderAction:
-    """Map three normalized SAC outputs to physical parameters.
-
-    The input order is ``[shake_amplitude, shake_speed, shake_incline]``. Shake displacement is negative along the spoon's X
-    axis; ``shake_distance_m`` stores its positive magnitude. Incline maps
-    from level (0 degrees) to 20 degrees tip-down (+20 degrees), preventing
-    upward-inclined Shake actions. Roll is a fixed environment stage.
-    """
+def decode_powder_action(action: Sequence[float] | np.ndarray) -> DecodedPowderAction:
+    """Hybrid coordinates [mode, angle_fraction]; no rounding of invalid modes."""
     values = np.asarray(action, dtype=np.float64)
-    if values.shape != (3,):
-        raise ValueError(
-            "continuous powder action must have shape (3,), "
-            f"received {values.shape}"
-        )
-    if not np.all(np.isfinite(values)):
-        raise ValueError("continuous powder action must contain finite values")
-    if np.any(values < 0.0) or np.any(values > 1.0):
-        raise ValueError("continuous powder action values must be in [0, 1]")
+    if values.shape != (2,) or not np.isfinite(values).all():
+        raise ValueError('Hybrid powder action must have two finite values')
+    mode, fraction = values
+    if mode not in (0., 1.) or not 0. <= fraction <= 1.:
+        raise ValueError('mode must be exactly 0/1 and angle fraction in [0,1]')
+    return DecodedPowderAction(.008, .1 if mode == 0 else .15,
+                              15.*fraction if mode == 0 else 10.*fraction)
 
-    shake_amplitude, shake_speed, shake_incline = values
-    return DecodedPowderAction(
-        shake_distance_m=float(
-            SHAKE_MIN_DISTANCE_M
-            + shake_amplitude
-            * (SHAKE_MAX_DISTANCE_M - SHAKE_MIN_DISTANCE_M)
-        ),
-        shake_speed_factor=float(
-            SHAKE_MIN_SPEED_FACTOR
-            + shake_speed
-            * (
-                SHAKE_MAX_SPEED_FACTOR - SHAKE_MIN_SPEED_FACTOR
-            )
-        ),
-        shake_incline_degrees=float(
-            SHAKE_LEVEL_INCLINE_DEGREES
-            + shake_incline
-            * SHAKE_MAX_DOWNWARD_INCLINE_DEGREES
-        ),
-    )
+def action_history(action):
+    """Physical history: fixed distance /14, speed mode, absolute angle /20.
+
+    Keep three history fields to avoid conflating equal fractions in two modes.
+    The zero history before the first action is identified by action index /10.
+    """
+    p = decode_powder_action(action)
+    return [6./14., float(action[0]), p.shake_incline_degrees/20.]

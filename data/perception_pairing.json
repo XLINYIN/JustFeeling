@@ -1,0 +1,39 @@
+{
+  "model_version": "feeling_set_v2_five_probe_lowangle_aor_dynamic_pair_v1",
+  "actions": [
+    [
+      0.1,
+      0.0
+    ],
+    [
+      0.1,
+      5.0
+    ],
+    [
+      0.1,
+      10.0
+    ],
+    [
+      0.15,
+      5.0
+    ],
+    [
+      0.15,
+      10.0
+    ]
+  ],
+  "sha256": "624cc51da4588667ca447ce8313c008e6b7fabe8ef76ed0d2ccb62ea0ca3a84a",
+  "best_epoch": 107,
+  "targets": [
+    "aor_deg",
+    "powder_dynamic_friction",
+    "spoon_dynamic_friction"
+  ],
+  "normalization": [
+    "incline_deg/30",
+    "(shake_mm-2)/14",
+    "(speed_factor-0.10)/0.15",
+    "retention_ratio"
+  ],
+  "dataset_sha256": "d423724683696fccb9eea2da4518e12c4e0688ebada11065509df0943d764a51"
+}
