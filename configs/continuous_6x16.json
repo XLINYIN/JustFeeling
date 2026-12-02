@@ -1,0 +1,127 @@
+{
+  "schema_version": 14,
+  "data_root": "..",
+  "catalog": "data/catalog.jsonl",
+  "probe_records": "data/probes.json",
+  "perception_checkpoint": "data/perception_best.pt",
+  "powder": {
+    "particle_count": 1300,
+    "catalog_selection": "perception_train_split"
+  },
+  "aor": {
+    "min_deg": 20.0,
+    "max_deg": 45.0,
+    "history_count": 6
+  },
+  "observation": {
+    "dimension": 23,
+    "fields": [
+      "current_mass_ratio",
+      "target_mass_ratio",
+      "last_action_mass_drop_ratio",
+      "last_shake_amplitude",
+      "last_shake_speed",
+      "last_shake_incline",
+      "latent_z_16",
+      "requested_action_index_ratio_10"
+    ],
+    "error_basis": "reset_initial_mass",
+    "history_encoding": [
+      "(shake_mm-2)/14",
+      "speed_fraction",
+      "incline_deg/15"
+    ]
+  },
+  "target": {
+    "ratio_min": 0.2,
+    "ratio_max": 0.7,
+    "success_tolerance": 0.03,
+    "error_basis": "reset_initial_mass",
+    "quantity": "mass_remaining_on_spoon"
+  },
+  "reward": {
+    "schema": "precision_reset_initial_mass_drop40_v1",
+    "error_basis": "reset_initial_mass",
+    "progress_weight": 1.0,
+    "step_cost": 0.02,
+    "success_bonus": 1.0,
+    "precision_bonus": 2.0,
+    "overshoot_penalty": 2.0,
+    "overshoot_error_weight": 1.0,
+    "timeout_penalty": 2.0,
+    "timeout_error_weight": 1.0,
+    "step_drop_limit": 0.4,
+    "step_drop_weight": 2.0
+  },
+  "curriculum": {
+    "anchor_min_deg": 30.0,
+    "anchor_max_deg": 35.0,
+    "bin_width_deg": 5.0,
+    "threshold": 0.03,
+    "window": 200,
+    "advancement_basis": "complete_batch_mean",
+    "error_basis": "reset_initial_mass"
+  },
+  "training": {
+    "duration_hours": 48.0,
+    "episode_length_s": 50.0,
+    "learning_starts": 400,
+    "batch_size": 256,
+    "updates_per_transition": 1,
+    "checkpoint_minutes": 10.0,
+    "checkpoint": "runs/train_6x16_contiguous/checkpoints/sac_shared.pt",
+    "best_checkpoint": "runs/train_6x16_contiguous/checkpoints/sac_shared_best.pt",
+    "log_dir": "runs/train_6x16_contiguous/logs",
+    "alpha_continuous": 0.2
+  },
+  "distributed": {
+    "workers_per_gpu": 6,
+    "num_envs_per_worker": 16,
+    "communication_backend": "gloo_cpu"
+  },
+  "run": {
+    "mode": "train",
+    "powder_selection": {
+      "mode": "index",
+      "index": 0
+    },
+    "episodes_per_powder": 1,
+    "eval_only": false
+  },
+  "seed": 20260922,
+  "action": {
+    "dimension": 2,
+    "shake_distance_mm": 8.0,
+    "speed_factor": [
+      0.1,
+      0.2
+    ],
+    "roll_executed": true,
+    "gating": "none",
+    "fixed_end_roll_degrees": 5.0,
+    "fixed_end_roll_speed_factor": 0.15,
+    "fixed_incline_speed_factor": 0.15,
+    "fixed_restore_speed_factor": 0.15,
+    "type": "continuous_speed_incline_v1",
+    "encoding": [
+      "speed_fraction",
+      "angle_fraction"
+    ],
+    "incline_degrees": [
+      0.0,
+      15.0
+    ]
+  },
+  "physics": {
+    "action_timing": "per_env_contiguous_ruckig_v1",
+    "contact_model": "independent-powder-spoon-friction-v1",
+    "reset_restore_settle_s": 0.0,
+    "stage_settle_s": 0.5,
+    "incline_settle_s": 0.0,
+    "shake_settle_s": 0.0
+  },
+  "termination": {
+    "type": "action_budget",
+    "max_actions": 10
+  }
+}

@@ -68,6 +68,9 @@ class ReplayBuffer:
         if action_array.shape != (self.action_dim,):
             raise ValueError("action has the wrong shape")
 
+        if not np.all((0.0 <= action_array) & (action_array <= 1.0)):
+            raise ValueError('replayed speed and angle fractions must both be in [0, 1]')
+
         index = self._position
         self._observations[index] = observation_array
         self._actions[index] = action_array

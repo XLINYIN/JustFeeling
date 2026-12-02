@@ -27,13 +27,15 @@ class PowderWeighingTaskEnvCfg(PowderWeighingEnvCfg):
     # enabled here because weighing starts from the same settled initial pose
     # used by the historical SAC experiments.
     auto_prepare_resets = True
+    use_target_ratio = True
+    target_ratio_range = (0.20, 0.70)
 
 
 class PowderWeighingTaskEnv(ParallelPowderWeighingDirectEnv):
     """Parallel weighing environment with no dependency on a SAC learner.
 
-    The inherited action protocol is the fixed Roll → Incline → Shake →
-    restore macro.  ``step`` returns the fixed eight-dimensional normalized
+    The inherited action protocol is the fixed Incline → Shake →
+    restore → fixed 5-degree Roll macro.  ``step`` returns the fixed eight-dimensional normalized
     observation, reward, terminal flags, and task outcome metadata.  The
     trainer assigns one frozen AoR degree value per powder before reset.
     """
@@ -47,3 +49,4 @@ class PowderWeighingTaskEnv(ParallelPowderWeighingDirectEnv):
 
 
 __all__ = ["PowderWeighingTaskEnv", "PowderWeighingTaskEnvCfg"]
+

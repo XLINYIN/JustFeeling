@@ -1,10 +1,15 @@
-"""Trainable standard Soft Actor-Critic implementation for powder weighing."""
+"""Continuous Soft Actor-Critic implementation for powder weighing."""
 
 from __future__ import annotations
 
 import copy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
+import json
+import math
+import os
 from pathlib import Path
+import shutil
+import tempfile
 
 import numpy as np
 import torch
@@ -21,8 +26,8 @@ from sac_networks import (
 
 @dataclass
 class SACConfig:
-    observation_dim: int = 8
-    action_dim: int = 4
+    observation_dim: int = 23
+    action_dim: int = 2
     actor_hidden_dims: tuple[int, ...] = (256, 256, 256)
     critic_hidden_dims: tuple[int, ...] = (256, 256)
     # Policy observations are already dimensionless [0, 1] values.  Keep this
@@ -32,16 +37,17 @@ class SACConfig:
     tau: float = 0.005
     actor_learning_rate: float = 3.0e-4
     critic_learning_rate: float = 3.0e-4
-    entropy_learning_rate: float = 3.0e-4
-    target_entropy: float = -4.0
+    alpha_continuous: float = 0.2
     replay_capacity: int = 1_000_000
     batch_size: int = 256
     learning_starts: int = 1_200
     updates_per_step: int = 1
+    reward_schema: str = "precision_reset_initial_mass_drop40_v1"
+    training_protocol: dict = field(default_factory=dict)
 
 
 class PowderSACAgent:
-    """SAC learner whose actor emits the environment's ``[0, 1]^4`` action."""
+    """SAC learner whose actor emits the environment's ``[speed_fraction, angle_fraction]`` action."""
 
     def __init__(
         self,
@@ -50,6 +56,8 @@ class PowderSACAgent:
         seed: int | None = None,
     ):
         self.config = config
+        if config.action_dim != 2 or not math.isfinite(config.alpha_continuous) or config.alpha_continuous <= 0:
+            raise ValueError("Two continuous action coordinates and a positive entropy coefficient are required")
         self.device = torch.device(device)
         if seed is not None:
             torch.manual_seed(seed)
@@ -79,14 +87,8 @@ class PowderSACAgent:
         self.critic_optimizer = torch.optim.Adam(
             self.critic.parameters(), lr=config.critic_learning_rate
         )
-        self.log_alpha = torch.zeros(
-            1,
-            device=self.device,
-            requires_grad=True,
-        )
-        self.alpha_optimizer = torch.optim.Adam(
-            (self.log_alpha,), lr=config.entropy_learning_rate
-        )
+        # Shared with the distributed samplers and restored with the policy.
+        self.log_alpha = torch.tensor([math.log(config.alpha_continuous)], device=self.device)
         self.replay = ReplayBuffer(
             config.observation_dim,
             config.action_dim,
@@ -95,10 +97,11 @@ class PowderSACAgent:
         )
         self.environment_steps = 0
         self.gradient_steps = 0
+        self.training_state: dict = {}
 
     @property
     def alpha(self) -> torch.Tensor:
-        return self.log_alpha.exp()
+        return self.log_alpha[0].exp()
 
     def _scale(self, observations: torch.Tensor) -> torch.Tensor:
         return self.scaler(observations.to(self.device, dtype=torch.float32))
@@ -140,65 +143,47 @@ class PowderSACAgent:
 
     def update(self) -> dict[str, float]:
         batch = self.replay.sample(self.config.batch_size, self.device)
-        observations = self._scale(batch.observations)
-        next_observations = self._scale(batch.next_observations)
-
+        obs = self._scale(batch.observations)
+        next_obs = self._scale(batch.next_observations)
         with torch.no_grad():
-            next_policy = self.actor.sample(next_observations)
-            target_q1, target_q2 = self.target_critic(
-                next_observations,
-                next_policy.action,
-            )
-            target_q = (
-                torch.minimum(target_q1, target_q2)
-                - self.alpha.detach() * next_policy.log_prob
-            )
-            q_target = batch.rewards + (
-                self.config.gamma * (1.0 - batch.dones) * target_q
-            )
+            next_sample = self.actor.sample(next_obs)
+            q1_next, q2_next = self.target_critic(next_obs, next_sample.action)
+            soft_value = torch.minimum(q1_next, q2_next) - self.alpha * next_sample.log_prob
+            target = batch.rewards + self.config.gamma * (1.0 - batch.dones) * soft_value
 
-        q1, q2 = self.critic(observations, batch.actions)
-        critic_loss = F.smooth_l1_loss(q1, q_target) + F.smooth_l1_loss(
-            q2, q_target
-        )
+        q1, q2 = self.critic(obs, batch.actions)
+        critic_loss = F.smooth_l1_loss(q1, target) + F.smooth_l1_loss(q2, target)
         self.critic_optimizer.zero_grad(set_to_none=True)
         critic_loss.backward()
         self.critic_optimizer.step()
 
-        policy = self.actor.sample(observations)
-        policy_q1, policy_q2 = self.critic(observations, policy.action)
-        policy_q = torch.minimum(policy_q1, policy_q2)
-        actor_loss = (
-            self.alpha.detach() * policy.log_prob - policy_q
-        ).mean()
-        self.actor_optimizer.zero_grad(set_to_none=True)
-        actor_loss.backward()
-        self.actor_optimizer.step()
-
-        alpha_loss = -(
-            self.log_alpha
-            * (policy.log_prob.detach() + self.config.target_entropy)
-        ).mean()
-        self.alpha_optimizer.zero_grad(set_to_none=True)
-        alpha_loss.backward()
-        self.alpha_optimizer.step()
+        self.critic.requires_grad_(False)
+        try:
+            sample = self.actor.sample(obs)
+            policy_q1, policy_q2 = self.critic(obs, sample.action)
+            actor_loss = (self.alpha * sample.log_prob - torch.minimum(policy_q1, policy_q2)).mean()
+            self.actor_optimizer.zero_grad(set_to_none=True)
+            actor_loss.backward()
+            self.actor_optimizer.step()
+        finally:
+            self.critic.requires_grad_(True)
 
         soft_update(self.target_critic, self.critic, self.config.tau)
         self.gradient_steps += 1
         return {
-            "critic_loss": float(critic_loss.detach().cpu()),
-            "actor_loss": float(actor_loss.detach().cpu()),
-            "alpha_loss": float(alpha_loss.detach().cpu()),
-            "alpha": float(self.alpha.detach().cpu()),
-            "mean_q1": float(q1.detach().mean().cpu()),
-            "mean_q2": float(q2.detach().mean().cpu()),
+            "critic_loss": float(critic_loss.detach()),
+            "actor_loss": float(actor_loss.detach()),
+            "alpha": float(self.alpha),
+            "policy_entropy": float(-sample.log_prob.detach().mean()),
+            "mean_q1": float(q1.detach().mean()),
+            "mean_q2": float(q2.detach().mean()),
         }
 
     def save(self, path: str | Path, include_replay: bool = True) -> None:
         destination = Path(path)
         destination.parent.mkdir(parents=True, exist_ok=True)
         payload = {
-            "format_version": 2,
+            "format_version": 4,
             "config": asdict(self.config),
             "actor": self.actor.state_dict(),
             "critic": self.critic.state_dict(),
@@ -206,20 +191,54 @@ class PowderSACAgent:
             "actor_optimizer": self.actor_optimizer.state_dict(),
             "critic_optimizer": self.critic_optimizer.state_dict(),
             "log_alpha": self.log_alpha.detach(),
-            "alpha_optimizer": self.alpha_optimizer.state_dict(),
             "environment_steps": self.environment_steps,
             "gradient_steps": self.gradient_steps,
+            "training_state": self.training_state,
             "torch_rng_state": torch.get_rng_state(),
         }
         if torch.cuda.is_available():
             payload["cuda_rng_state_all"] = torch.cuda.get_rng_state_all()
         if include_replay:
             payload["replay"] = self.replay.state_dict()
-        torch.save(payload, destination)
+        # Keep the last complete checkpoint recoverable if a scheduler or
+        # terminal signal interrupts a save.
+        temporary_fd, temporary_name = tempfile.mkstemp(
+            prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent
+        )
+        os.close(temporary_fd)
+        temporary = Path(temporary_name)
+        previous_temporary: Path | None = None
+        try:
+            torch.save(payload, temporary)
+            if destination.exists():
+                previous_temporary = destination.with_name(
+                    f".{destination.name}.prev.tmp-{os.getpid()}"
+                )
+                shutil.copyfile(destination, previous_temporary)
+                os.replace(previous_temporary, destination.with_name(destination.name + ".prev"))
+                previous_temporary = None
+            os.replace(temporary, destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+            if previous_temporary is not None:
+                previous_temporary.unlink(missing_ok=True)
 
     def load(self, path: str | Path, load_replay: bool = True) -> None:
         payload = torch.load(path, map_location=self.device, weights_only=False)
-        saved_config = payload.get("config", {})
+        saved_config = dict(payload.get("config", {}))
+        # Validate before touching any network, optimizer, counter or RNG.
+        # Matching dimensions alone cannot distinguish 2-15 from 2-12 mm,
+        # theoretical-charge observations, or an old reward/target contract.
+        if payload.get("format_version") != 4 or not saved_config.get("training_protocol"):
+            raise ValueError("checkpoint has no precision training protocol; start this copy from zero")
+        canonical = lambda value: json.dumps(value, sort_keys=True, separators=(",", ":"))
+        if canonical(saved_config) != canonical(asdict(self.config)):
+            raise ValueError("checkpoint training protocol/configuration differs; refusing incompatible resume")
+        if load_replay and "replay" not in payload:
+            raise ValueError("training resume requires the complete replay buffer")
+        expected = torch.tensor([self.config.alpha_continuous], device=self.device)
+        if payload['log_alpha'].shape != (1,) or not torch.allclose(payload['log_alpha'].exp(), expected):
+            raise ValueError('Checkpoint entropy coefficients differ')
         saved_observation_dim = int(saved_config.get("observation_dim", -1))
         saved_action_dim = int(saved_config.get("action_dim", -1))
         if saved_observation_dim != self.config.observation_dim or saved_action_dim != self.config.action_dim:
@@ -235,9 +254,9 @@ class PowderSACAgent:
         self.critic_optimizer.load_state_dict(payload["critic_optimizer"])
         with torch.no_grad():
             self.log_alpha.copy_(payload["log_alpha"].to(self.device))
-        self.alpha_optimizer.load_state_dict(payload["alpha_optimizer"])
         self.environment_steps = int(payload["environment_steps"])
         self.gradient_steps = int(payload["gradient_steps"])
+        self.training_state = copy.deepcopy(payload.get("training_state", {}))
         if "torch_rng_state" in payload:
             torch.set_rng_state(payload["torch_rng_state"].cpu())
         if torch.cuda.is_available() and "cuda_rng_state_all" in payload:

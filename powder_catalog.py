@@ -37,6 +37,9 @@ class PowderParams:
     source_shard: str
     # Optional fields carried by the newer endpoint JSONL manifest.  The
     # legacy workbook keeps using the defaults below.
+    contact_surface_static_friction: float | None = None
+    contact_surface_dynamic_friction: float | None = None
+    shape_seed: int | None = None
     shape: str = "sphere_trimer_mix"
     lobe_radius_scale: float = 0.85
     lobe_center_separation_scale: float = 0.80
@@ -51,7 +54,12 @@ class PowderParams:
 
     def to_env_overrides(self) -> dict[str, Any]:
         """Fields understood by ``PowderCfg`` in the clean Isaac environment."""
+        if self.contact_surface_static_friction is None or self.contact_surface_dynamic_friction is None or self.shape_seed is None:
+            raise ValueError("pairfriction training requires both spoon friction coefficients and shape_seed")
         return {
+            "contact_surface_static_friction": self.contact_surface_static_friction,
+            "contact_surface_dynamic_friction": self.contact_surface_dynamic_friction,
+            "shape_seed": self.shape_seed,
             "particle_radius": self.particle_radius_m,
             "particle_count": self.particle_count,
             "density": self.density_kg_m3,
@@ -188,7 +196,10 @@ def _rows_from_jsonl(path: Path) -> Iterable[dict[str, Any]]:
                 ),
                 "seed": record.get("seed", record.get("simulation_seed", 20260923)),
                 "source_shard": record.get("source", "endpoint_manifest"),
-                "size_preset": "d0p6mm",
+                "size_preset": (
+                    "d0p3mm" if float(overrides["particle_radius"]) <= 0.0002
+                    else "d0p6mm"
+                ),
             })
             yield row
 
@@ -196,6 +207,9 @@ def _rows_from_jsonl(path: Path) -> Iterable[dict[str, Any]]:
 def _row_to_powder(row: dict[str, Any]) -> PowderParams:
     """Convert either a workbook row or an endpoint-manifest row."""
     return PowderParams(
+        contact_surface_static_friction=float(row["contact_surface_static_friction"]),
+        contact_surface_dynamic_friction=float(row["contact_surface_dynamic_friction"]),
+        shape_seed=int(row["shape_seed"]),
         candidate_key=str(row["candidate_key"]),
         angle_deg=float(row["angle_deg"]),
         nominal_diameter_mm=float(row["nominal_diameter_mm"]),
@@ -224,8 +238,8 @@ def _row_to_powder(row: dict[str, Any]) -> PowderParams:
 def load_catalog(
     path: str | Path,
     *,
-    min_aor_deg: float = 15.0,
-    max_aor_deg: float = 50.0,
+    min_aor_deg: float = 20.0,
+    max_aor_deg: float = 45.0,
     size_preset: str = "d0p6mm",
 ) -> list[PowderParams]:
     """Return the rows selected by the supplied workbook's AoR rule."""
@@ -248,35 +262,34 @@ def stratified_select_catalog(
     catalog: list[PowderParams],
     count: int,
     *,
-    min_aor_deg: float = 15.0,
-    max_aor_deg: float = 50.0,
+    min_aor_deg: float = 20.0,
+    max_aor_deg: float = 45.0,
     seed: int = 20260922,
 ) -> list[PowderParams]:
-    """Select representative rows across four equal AoR bins."""
+    """Select distinct rows evenly across the five AoR bins."""
     if count <= 0:
         raise ValueError("count must be positive")
     if not catalog:
         raise ValueError("catalog must not be empty")
-    if count >= len(catalog):
-        return list(catalog)
-    edges = [min_aor_deg + (max_aor_deg - min_aor_deg) * i / 4.0 for i in range(5)]
-    bins: list[list[PowderParams]] = [[] for _ in range(4)]
+    if min_aor_deg >= max_aor_deg:
+        raise ValueError("AoR range must have positive width")
+    bins: list[list[PowderParams]] = [[] for _ in range(5)]
+    width = (max_aor_deg - min_aor_deg) / len(bins)
     for row in catalog:
-        index = min(3, max(0, int((row.angle_deg - min_aor_deg) / (max_aor_deg - min_aor_deg) * 4.0)))
-        if edges[index] <= row.angle_deg <= edges[index + 1]:
+        if min_aor_deg <= row.angle_deg <= max_aor_deg:
+            index = min(len(bins) - 1, int((row.angle_deg - min_aor_deg) / width))
             bins[index].append(row)
     rng = random.Random(seed)
     for group in bins:
         rng.shuffle(group)
-    quotas = [count // 4] * 4
-    for index in range(count % 4):
-        quotas[index] += 1
     selected: list[PowderParams] = []
-    for round_index in range(max(quotas)):
-        for bin_index, quota in enumerate(quotas):
-            if round_index < quota:
-                selected.append(bins[bin_index][round_index % len(bins[bin_index])])
-    return selected[:count]
+    for round_index in range(max(map(len, bins))):
+        for group in bins:
+            if round_index < len(group):
+                selected.append(group[round_index])
+                if len(selected) == count:
+                    return selected
+    return selected
 
 
 def write_manifest(catalog: list[PowderParams], output: str | Path) -> None:
@@ -291,8 +304,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("catalog", type=Path)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--min-aor", type=float, default=15.0)
-    parser.add_argument("--max-aor", type=float, default=35.0)
+    parser.add_argument("--min-aor", type=float, default=20.0)
+    parser.add_argument("--max-aor", type=float, default=45.0)
     args = parser.parse_args()
     catalog = load_catalog(args.catalog, min_aor_deg=args.min_aor, max_aor_deg=args.max_aor)
     write_manifest(catalog, args.output)

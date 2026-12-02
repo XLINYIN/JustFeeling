@@ -1,0 +1,8 @@
+{
+  "batch": 45,
+  "gradient_steps": 71957,
+  "mean_error": 0.028811323461942113,
+  "checkpoint_sha256": "960bc87c49a7f9a9c8a452781aeffe20a85accd7d3cd96c89d880f1f03582b2b",
+  "perception_sha256": "fc1df8ea342e8cbe3820faf1b99fd0a3fde824c447a8246adc94b53a4fdc3e91",
+  "actor_sha256": "40369c7c954d694b4f7761cf769bbbb907dab2876073b4d0621db0dc6352ff74"
+}

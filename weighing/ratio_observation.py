@@ -1,143 +1,63 @@
-"""Build the fixed 24-D latent-observation contract."""
-
+"""23-D policy state: six task channels, latent16, requested action index / 10."""
 from __future__ import annotations
-
 import numpy as np
 import torch
 
-
 LATENT_DIM = 16
-HISTORY_NORMALIZER = 15.0
-OBSERVATION_DIM = 3 + 4 + LATENT_DIM + 1
+OBSERVATION_DIM = 23
 OBSERVATION_FIELDS = (
-    "current_mass_ratio",
-    "target_mass_ratio",
-    "last_action_mass_change_ratio",
-    "last_shake_amplitude",
-    "last_shake_speed",
-    "last_shake_incline",
-    "last_roll_amplitude",
-    "latent_z_16",
-    "history_count_ratio_15",
+    "current_mass_ratio", "target_mass_ratio", "last_action_mass_drop_ratio",
+    "last_shake_amplitude", "last_shake_speed", "last_shake_incline",
+    "latent_z_16", "requested_action_index_ratio_10",
 )
 
-
-def ratio_observation_dim(
-    latent_dim: int = LATENT_DIM,
-    include_logvar: bool = False,
-    include_history_count: bool = True,
-) -> int:
-    """Return the latent observation dimension used by the legacy API."""
-
-    return 7 + int(latent_dim) * (2 if include_logvar else 1) + int(
-        include_history_count
-    )
-
-
-def _task_channels(raw_observation: np.ndarray) -> np.ndarray:
-    values = np.asarray(raw_observation, dtype=np.float32)
-    if values.shape[-1] != 8:
-        raise ValueError("raw observation must end in 8 channels")
-    # The parallel environment already returns normalized ratios.  Drop its
-    # AoR channel and retain current/target/last-loss plus the four actions.
-    return np.concatenate((values[..., 0:3], values[..., 4:8]), axis=-1)
-
+def ratio_observation_dim(latent_dim=LATENT_DIM, include_logvar=False, include_history_count=True):
+    # Legacy keyword remains accepted by callers; probe count is never an input.
+    if latent_dim != LATENT_DIM or include_logvar:
+        raise ValueError("requires frozen latent16 without logvar")
+    return OBSERVATION_DIM
 
 class RatioObservationBuilder:
-    """Append frozen latent_z and normalized history count to raw task state."""
-
-    def __init__(
-        self,
-        initial_mass_kg: float | None = None,
-        latent_dim: int = LATENT_DIM,
-        include_logvar: bool = False,
-        include_history_count: bool = True,
-        history_count: int = 15,
-    ):
-        del initial_mass_kg  # retained only for source compatibility
-        self.latent_dim = int(latent_dim)
-        self.include_logvar = bool(include_logvar)
-        self.include_history_count = bool(include_history_count)
-        self.history_count = int(history_count)
-        if self.latent_dim != LATENT_DIM:
-            raise ValueError("the latent observation requires latent_dim=16")
-        if not 0 <= self.history_count <= 30:
-            raise ValueError("history_count must be in [0, 30]")
+    def __init__(self, initial_mass_kg=None, latent_dim=LATENT_DIM, include_logvar=False,
+                 include_history_count=True, history_count=6):
+        self.latent_dim = latent_dim
+        ratio_observation_dim(latent_dim, include_logvar, include_history_count)
 
     @property
-    def observation_dim(self) -> int:
-        return ratio_observation_dim(
-            self.latent_dim, self.include_logvar, self.include_history_count
-        )
+    def observation_dim(self):
+        return OBSERVATION_DIM
 
-    def __call__(
-        self,
-        raw_observation,
-        latent_z,
-        latent_logvar=None,
-        history_count: int | None = None,
-    ) -> np.ndarray:
-        task = _task_channels(raw_observation)
+    def __call__(self, raw_observation, latent_z, latent_logvar=None, history_count=None):
+        if latent_logvar is not None:
+            raise ValueError("logvar is not part of this observation")
+        raw = np.asarray(raw_observation, dtype=np.float32)
         z = np.asarray(latent_z, dtype=np.float32)
-        if z.shape[-1] != self.latent_dim:
-            raise ValueError("latent_z has the wrong dimension")
-        pieces = [task, z]
-        if self.include_logvar:
-            if latent_logvar is None:
-                raise ValueError("latent_logvar is required when include_logvar=True")
-            logvar = np.asarray(latent_logvar, dtype=np.float32)
-            if logvar.shape != z.shape:
-                raise ValueError("latent_logvar must match latent_z")
-            pieces.append(logvar)
-        if self.include_history_count:
-            count = self.history_count if history_count is None else int(history_count)
-            if not 0 <= count <= 30:
-                raise ValueError("history_count must be in [0, 30]")
-            count_value = np.full(
-                task.shape[:-1] + (1,),
-                count / HISTORY_NORMALIZER,
-                dtype=np.float32,
-            )
-            pieces.append(count_value)
-        result = np.concatenate(pieces, axis=-1)
-        return validate_observation(result)
+        if raw.shape[-1] != 8 or z.shape != raw.shape[:-1] + (16,):
+            raise ValueError("expected raw8 and matching latent16")
+        # raw = [current/M0, target/M0, drop/M0, AoR, action3, next index/10].
+        return validate_observation(np.concatenate((raw[..., :3], raw[..., 4:7], z, raw[..., 7:8]), axis=-1))
 
-
-def validate_observation(observation: np.ndarray) -> np.ndarray:
-    """Validate finite 24-D observations; latent channels are not clipped."""
-
+def validate_observation(observation):
     values = np.asarray(observation, dtype=np.float32)
-    if values.shape[-1] != OBSERVATION_DIM:
-        raise ValueError(
-            f"observation must end in {OBSERVATION_DIM} channels, got {values.shape}"
-        )
-    if not np.isfinite(values).all():
-        raise ValueError("observation must contain only finite values")
-    task = values[..., :7]
-    history = values[..., -1]
-    if np.any(task < 0.0) or np.any(task > 1.0):
-        raise ValueError("mass/action observation channels must be in [0, 1]")
-    if np.any(history < 0.0) or np.any(history > 1.0):
-        raise ValueError("history count channel must be in [0, 1]")
-    return values.astype(np.float32, copy=False)
+    if values.shape[-1] != OBSERVATION_DIM or not np.isfinite(values).all():
+        raise ValueError("observation must be finite with final dimension 23")
+    values = values.copy()
+    if np.any(values[..., 0] < -1.e-6):
+        raise ValueError("current mass ratio must be nonnegative")
+    if np.any(values[..., 1] < -1.e-6) or np.any(values[..., 1] > 1. + 1.e-6):
+        raise ValueError("target ratio must be in [0, 1]")
+    values[..., 0] = np.maximum(values[..., 0], 0.)
+    values[..., 1] = np.clip(values[..., 1], 0., 1.)
+    if np.any(values[..., 3:6] < 0.) or np.any(values[..., 3:6] > 1.):
+        raise ValueError("action history must be in [0, 1]")
+    index = values[..., -1] * 10.
+    if np.any(index < 1.) or np.any(index > 10.) or not np.allclose(index, np.rint(index), atol=1.e-6, rtol=0):
+        raise ValueError("requested action index must be one of 0.1, 0.2, ..., 1.0")
+    # Preserve measured negative drop as evidence of a mass-increase anomaly;
+    # the environment/worker flags it explicitly rather than silently clipping.
+    return values
 
-
-def torch_ratio_observation(
-    raw_observation: torch.Tensor,
-    latent_z: torch.Tensor,
-    latent_logvar: torch.Tensor | None = None,
-    history_count: torch.Tensor | None = None,
-) -> torch.Tensor:
-    """Torch equivalent used by external latent-policy callers."""
-
-    if raw_observation.shape[-1] != 8:
-        raise ValueError("raw observation must end in 8 channels")
-    if latent_z.shape[-1] != LATENT_DIM:
-        raise ValueError("latent_z must have final dimension 16")
-    task = torch.cat((raw_observation[..., 0:3], raw_observation[..., 4:8]), dim=-1)
-    parts = [task, latent_z]
-    if latent_logvar is not None:
-        parts.append(latent_logvar)
-    if history_count is not None:
-        parts.append(history_count.reshape(*history_count.shape, 1) / HISTORY_NORMALIZER)
-    return torch.cat(parts, dim=-1)
+def torch_ratio_observation(raw_observation, latent_z, latent_logvar=None, history_count=None):
+    if latent_logvar is not None or raw_observation.shape[-1] != 8 or latent_z.shape != raw_observation.shape[:-1] + (16,):
+        raise ValueError("expected raw8 and matching latent16 without logvar")
+    return torch.cat((raw_observation[..., :3], raw_observation[..., 4:7], latent_z, raw_observation[..., 7:8]), dim=-1)

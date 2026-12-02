@@ -40,7 +40,7 @@ class ObservationScaler(nn.Module):
     def __init__(
         self,
         mass_reference_kg: float = 1.0,
-        observation_dim: int = 8,
+        observation_dim: int = 23,
     ):
         super().__init__()
         if not math.isfinite(mass_reference_kg) or mass_reference_kg <= 0.0:
@@ -63,12 +63,12 @@ class ObservationScaler(nn.Module):
 
 
 class SquashedGaussianActor(nn.Module):
-    """SAC actor whose external action is bounded to ``[0, 1]^4``."""
+    """SAC actor whose external action is bounded to ``[0, 1]^2``."""
 
     def __init__(
         self,
-        observation_dim: int = 8,
-        action_dim: int = 4,
+        observation_dim: int = 23,
+        action_dim: int = 2,
         hidden_dims: Sequence[int] = (256, 256, 256),
         log_std_min: float = -20.0,
         log_std_max: float = 2.0,
@@ -134,14 +134,13 @@ class SquashedGaussianActor(nn.Module):
 
         log_prob = None
         if with_log_prob:
-            epsilon = torch.finfo(action.dtype).eps
-            # dy/dx = 0.5 * (1 - tanh(x)^2) for y in [0, 1].
-            correction = torch.log(1.0 - squashed.square() + epsilon)
-            log_prob = (
-                distribution.log_prob(pre_tanh)
-                - correction
-                + math.log(2.0)
-            ).sum(dim=-1, keepdim=True)
+            # Stable log derivative of (1 + tanh(x)) / 2.
+            log_jacobian = math.log(2.0) - 2.0 * (
+                pre_tanh + torch.nn.functional.softplus(-2.0 * pre_tanh)
+            )
+            log_prob = (distribution.log_prob(pre_tanh) - log_jacobian).sum(
+                dim=-1, keepdim=True
+            )
         return PolicySample(action, log_prob, mean_action)
 
 
@@ -150,8 +149,8 @@ class QNetwork(nn.Module):
 
     def __init__(
         self,
-        observation_dim: int = 8,
-        action_dim: int = 4,
+        observation_dim: int = 23,
+        action_dim: int = 2,
         hidden_dims: Sequence[int] = (256, 256),
     ):
         super().__init__()
@@ -187,8 +186,8 @@ class TwinQCritic(nn.Module):
 
     def __init__(
         self,
-        observation_dim: int = 8,
-        action_dim: int = 4,
+        observation_dim: int = 23,
+        action_dim: int = 2,
         hidden_dims: Sequence[int] = (256, 256),
     ):
         super().__init__()

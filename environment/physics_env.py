@@ -7,6 +7,7 @@ SimulationApp. The standalone SpoonSimulation module must not be imported here.
 from __future__ import annotations
 
 import math
+import hashlib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,10 +28,11 @@ from isaaclab.sim import SimulationCfg
 from isaaclab.utils.configclass import configclass
 from isaaclab_physx.physics import PhysxCfg, PhysxManager
 
-from .action_protocol import (
-    WEIGHING_INCLINE_SPEED_FACTOR,
-    decode_powder_action,
-)
+from .contact_pair_friction import SURFACE_FIELDS, bind_contact_pair_friction, inspect_contact_pair_friction, resolve_contact_pair_friction
+from .action_protocol import decode_powder_action
+from .precision_objective import compute_precision_objective
+from .action_protocol import action_history
+from .policy_motion import PolicyMotion, plan_policy_motion
 from .motion_controller import (
     MotionCommand,
     MotionKind,
@@ -44,6 +46,7 @@ from .rigid_powder_particles import (
     make_spoon_block_grain_poses,
     nominal_sphere_mass_kg,
 )
+from .refill_protocol import make_refill_state, validate_refill_seeds
 
 
 def _extrinsic_xyz_to_quat(rpy: np.ndarray) -> np.ndarray:
@@ -113,23 +116,21 @@ def _gf_matrix_pose_xyzw(matrix: Gf.Matrix4d) -> tuple[np.ndarray, np.ndarray]:
 class PowderCfg:
     """Adaptive true-powder rigid-grain parameters in SI units."""
 
-    # The original large spoon uses a roughly 36 x 5 mm loading planform,
-    # centred 17 mm in front of its tail-centred origin.  The validated AoR
-    # workbook uses 1 mm grains.  One thousand grains retain full X/Y coverage
-    # of the spoon and form roughly sixteen non-overlapping layers.
     center: tuple[float, float, float] = (-0.017, 0.0, 1.0052)
     size: tuple[float, float, float] = (0.036, 0.005, 0.0024)
     block_bottom_z: float = 1.0040
-    particle_radius: float = 0.0005
-    particle_count: int = 1000
+    particle_radius: float = 0.0003
+    particle_count: int = 1300
     density: float = 2000.0
     # Numerical mass scaling used by the 0.6 mm AoR calibration.
-    numerical_mass_scale: float = 1.0
+    numerical_mass_scale: float = 5.0
     shape: str = "sphere_trimer_mix"
     trimer_fraction: float = 0.12
     lobe_radius_scale: float = 0.85
     lobe_center_separation_scale: float = 0.80
     initial_jitter_radius_fraction: float = 0.04
+    contact_surface_static_friction: float | None = None
+    contact_surface_dynamic_friction: float | None = None
     static_friction: float = 0.80
     dynamic_friction: float = 0.56
     restitution: float = 0.0
@@ -159,12 +160,10 @@ class PowderWeighingEnvCfg(DirectRLEnvCfg):
 
     seed: int = 20260829
     decimation = 4
-    # Each weighing episode has enough time for several complete
-    # Roll -> Incline -> Shake -> restore macro actions.
-    episode_length_s = 50.0
-    # Continuous SAC action:
-    # [shake_amplitude, shake_speed, shake_incline, roll_amplitude]
-    action_space = 4
+    episode_length_s = 10.0
+    # [speed_fraction, incline_fraction]; fixed shake distance and terminal Roll.
+    action_space = 2
+    max_policy_actions: int = 10
     observation_space = 8
     state_space = 0
 
@@ -185,8 +184,6 @@ class PowderWeighingEnvCfg(DirectRLEnvCfg):
         replicate_physics=False,
     )
 
-    # The public environment package keeps the USD files under assets/.
-    # A caller may still override this path for an experiment-specific scene.
     usd_path: str = str(Path(__file__).resolve().parent / "assets" / "727demo.usd")
     source_spoon_path: str = "/World/SimSpoon"
     spoon_path: str = "/World/envs/env_0/SimSpoon"
@@ -217,17 +214,19 @@ class PowderWeighingEnvCfg(DirectRLEnvCfg):
 
     # A macro action executes a complete Ruckig motion primitive at sim.dt,
     # then holds the final pose for this amount of simulated time.
-    macro_settle_time_s: float = 1.0
+    macro_settle_time_s: float = 0.5
+    policy_end_roll_degrees: float = 5.0
     roll_settle_time_s: float = 0.1
-    roll_speed_factor: float = 0.25
+    roll_speed_factor: float = 0.15
+    policy_incline_speed_factor: float = 0.15
     # Restore is a fixed stabilization motion, not a learned release action.
     restore_speed_factor: float = 0.15
     initial_drop_settle_time_s: float = 0.5
     initial_preparation_roll_degrees: float = 15.0
     initial_preparation_roll_speed_factor: float = 0.25
-    # The standalone runner can prepare auto-reset environments immediately.
-    # The trainer disables this so it can assign the next AoR domain first.
-    auto_prepare_resets: bool = True
+    # Optional auto preparation occurs only once all vector slots are done.
+    # The trainer leaves slots inactive until its next complete batch reset.
+    auto_prepare_resets: bool = False
     macro_max_env_steps: int = 6000
     # Franka Research 3 FCI Cartesian interface limits.  Ruckig applies the
     # action speed factor to velocity, acceleration and jerk together.
@@ -258,16 +257,25 @@ class PowderWeighingEnvCfg(DirectRLEnvCfg):
 
     powder: PowderCfg = PowderCfg()
 
-    # Target and reward configuration is supplied by the single experiment
-    # JSON.  The legacy kg/mg fields remain only for the preserved probe-side
-    # environment class; the weighing class uses these dimensionless values.
-    target_mass_kg: float = 550.0e-6
+    # The target is configured in kg, while the asymmetric tolerances are
+    # configured in mg for convenient command-line tuning.
+    target_mass_kg: float = 300.0e-6
+    # When enabled, each reset samples a new target in this range
+    # (expressed in the same simulated mass units as target_mass_kg).
     randomize_target_mass: bool = True
-    target_mass_range_mg: tuple[float, float] = (400.0, 700.0)
+    target_mass_range_mg: tuple[float, float] = (200.0, 400.0)
+    # Sample remaining-mass targets only after preparation has measured M0.
+    # This reference stays fixed throughout the complete weighing task.
+    target_ratio_range: tuple[float, float] = (0.20, 0.70)
+    use_target_ratio: bool = True
+    # Optional independent RNG seed for target sampling.  A negative value
+    # keeps the historical behavior of deriving it from ``seed``.  The
+    # distributed trainer supplies a batch-specific value so rebuilding an
+    # environment cannot replay the same target sequence.
+    target_seed: int = -1
+    success_tolerance_ratio: float = 0.03
     upper_tolerance_mass_mg: float = 20.0
     lower_tolerance_mass_mg: float = 20.0
-    target_ratio_range: tuple[float, float] = (0.30, 0.70)
-    success_tolerance_ratio: float = 0.05
 
     # Optional per-environment values assigned before rigid geometry is
     # authored.  The trainer uses this to keep each environment in one of the
@@ -275,10 +283,18 @@ class PowderWeighingEnvCfg(DirectRLEnvCfg):
     powder_parameter_overrides_by_env: tuple[dict[str, Any], ...] = ()
 
     reward_mass_error_weight: float = 1.0
-    reward_flatness_weight: float = 0.0
+    reward_flatness_weight: float = 0.1
     reward_flatness_reference_m: float = 0.001
     reward_success_bonus: float = 1.0
-    reward_overshoot_penalty: float = 1.0
+    reward_overshoot_penalty: float = 2.0
+    reward_progress_weight: float = 1.0
+    reward_step_cost: float = 0.02
+    reward_precision_bonus: float = 2.0
+    reward_overshoot_error_weight: float = 1.0
+    reward_timeout_penalty: float = 2.0
+    reward_timeout_error_weight: float = 1.0
+    reward_step_drop_limit: float = 0.40
+    reward_step_drop_weight: float = 2.0
 
 
 @dataclass
@@ -356,7 +372,7 @@ class PowderWeighingDirectEnv(DirectRLEnv):
         self._spoon_root_transform_op: UsdGeom.XformOp | None = None
         super().__init__(cfg, render_mode, **kwargs)
         self._last_policy_action = torch.zeros(
-            (self.num_envs, 4),
+            (self.num_envs, 3),
             dtype=torch.float32,
             device=self.device,
         )
@@ -395,12 +411,15 @@ class PowderWeighingDirectEnv(DirectRLEnv):
             flush=True,
         )
     def step(self, action: torch.Tensor):
-        """Execute one continuous SAC action as Roll then inclined Shake."""
+        """Execute Incline, Shake, pitch restoration, then a fixed terminal Roll.
+
+        Continuous speed/angle action; the terminal Roll uses a fixed amplitude.
+        """
         normalized_action = action.detach().to(
             device=self.device,
             dtype=torch.float32,
         )
-        expected_shape = (self.num_envs, 4)
+        expected_shape = (self.num_envs, 2)
         if tuple(normalized_action.shape) != expected_shape:
             raise ValueError(
                 f"policy action must have shape {expected_shape}, "
@@ -409,23 +428,16 @@ class PowderWeighingDirectEnv(DirectRLEnv):
         decoded = decode_powder_action(
             normalized_action[0].cpu().numpy()
         )
-        self._last_policy_action.copy_(normalized_action)
+        self._last_policy_action.copy_(torch.tensor([action_history(row) for row in normalized_action.detach().cpu().numpy()], device=self.device))
 
         default_pitch_degrees = float(
             self.cfg.initial_spoon_rpy_degrees[1]
         )
         stages = (
             (
-                MotionKind.ROLL,
-                decoded.roll_amplitude_degrees,
-                float(self.cfg.roll_speed_factor),
-                float(self.cfg.roll_settle_time_s),
-                False,
-            ),
-            (
                 MotionKind.INCLINE,
                 decoded.shake_incline_degrees,
-                float(WEIGHING_INCLINE_SPEED_FACTOR),
+                float(self.cfg.policy_incline_speed_factor),
                 0.0,
                 False,
             ),
@@ -441,6 +453,13 @@ class PowderWeighingDirectEnv(DirectRLEnv):
                 default_pitch_degrees,
                 float(self.cfg.restore_speed_factor),
                 None,
+                False,
+            ),
+            (
+                MotionKind.ROLL,
+                float(self.cfg.policy_end_roll_degrees),
+                float(self.cfg.roll_speed_factor),
+                float(self.cfg.macro_settle_time_s),
                 True,
             ),
         )
@@ -469,9 +488,8 @@ class PowderWeighingDirectEnv(DirectRLEnv):
             "shake_distance_m": decoded.shake_distance_m,
             "shake_speed_factor": decoded.shake_speed_factor,
             "shake_incline_degrees": decoded.shake_incline_degrees,
-            "roll_amplitude_degrees": decoded.roll_amplitude_degrees,
-            "roll_speed_factor": float(self.cfg.roll_speed_factor),
-            "roll_settle_time_s": float(self.cfg.roll_settle_time_s),
+            "roll_amplitude_degrees": float(self.cfg.policy_end_roll_degrees),
+            "roll_ignored": False,
             "restore_speed_factor": float(self.cfg.restore_speed_factor),
             "default_pitch_degrees": default_pitch_degrees,
             "internal_env_steps": sum(
@@ -491,6 +509,13 @@ class PowderWeighingDirectEnv(DirectRLEnv):
         usd_path = str(Path(self.cfg.usd_path).resolve())
         if not Path(usd_path).is_file():
             raise FileNotFoundError(usd_path)
+        asset_bytes = Path(usd_path).read_bytes()
+        print(
+            "[PowderParallel] spoon asset "
+            f"path={usd_path} bytes={len(asset_bytes)} "
+            f"sha256={hashlib.sha256(asset_bytes).hexdigest()[:16]}",
+            flush=True,
+        )
 
         self._configure_particle_physics_scene(stage)
         self._spawn_ground_plane(stage)
@@ -801,7 +826,7 @@ class PowderWeighingDirectEnv(DirectRLEnv):
             raise ValueError("max_env_steps must be positive")
 
         zero_action = torch.zeros(
-            (self.num_envs, 4),
+            (self.num_envs, 2),
             dtype=torch.float32,
             device=self.device,
         )
@@ -1150,7 +1175,7 @@ class PowderWeighingDirectEnv(DirectRLEnv):
 
         if self._last_policy_action is None:
             last_action = torch.zeros(
-                (self.num_envs, 4),
+                (self.num_envs, 3),
                 dtype=torch.float32,
                 device=self.device,
             )
@@ -1497,14 +1522,7 @@ SinglePowderWeighingDirectEnv = PowderWeighingDirectEnv
 
 
 class ParallelPowderWeighingDirectEnv(DirectRLEnv):
-    """Synchronous vector environment with one rigid-grain cloud per env.
-
-    All environments advance in the same PhysX simulation step.  Motion
-    primitives may finish at different times; a finished spoon holds its pose
-    until the slowest environment completes the current primitive.  Reward and
-    termination are evaluated once, after the complete Roll/Incline/Shake
-    composite action.
-    """
+    """Vector environment with independent weighing trajectories on one PhysX clock."""
 
     cfg: PowderWeighingEnvCfg
     _MACRO_IDLE = "idle"
@@ -1532,22 +1550,25 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
         requested_envs = int(cfg.scene.num_envs)
         if requested_envs <= 0:
             raise ValueError("scene.num_envs must be positive")
-        target_low, target_high = map(float, cfg.target_ratio_range)
+        target_low_mg, target_high_mg = map(
+            float, cfg.target_mass_range_mg
+        )
         if (
-            not np.isfinite(target_low)
-            or not np.isfinite(target_high)
-            or not 0.0 < target_low < target_high < 1.0
+            not np.isfinite(target_low_mg)
+            or not np.isfinite(target_high_mg)
+            or target_low_mg <= 0.0
+            or target_high_mg < target_low_mg
         ):
             raise ValueError(
-                "target_ratio_range must be finite and satisfy 0 < low < high < 1"
+                "target_mass_range_mg must be finite and satisfy "
+                "0 < low <= high"
             )
-        tolerance = float(cfg.success_tolerance_ratio)
-        if not np.isfinite(tolerance) or not 0.0 < tolerance < 1.0:
-            raise ValueError("success_tolerance_ratio must be in (0, 1)")
 
         self._reward_function: RewardFunction | None = None
         self._material_randomization: dict[str, tuple[float, float]] = {}
         self._rng = np.random.default_rng(cfg.seed)
+        target_seed = int(cfg.seed) if int(cfg.target_seed) < 0 else int(cfg.target_seed)
+        self._target_rng = np.random.default_rng(target_seed)
         self._metrics_step = -1
         self._last_metrics: PowderMetrics | None = None
         self._defer_macro_evaluation = False
@@ -1558,12 +1579,9 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
         self._cached_policy_observation: torch.Tensor | None = None
         self._previous_mass_on_spoon_kg: torch.Tensor | None = None
         self._previous_mass_valid: torch.Tensor | None = None
-        self._initial_mass_on_spoon_kg = np.zeros(
-            requested_envs, dtype=np.float64
-        )
         self._last_policy_action: torch.Tensor | None = None
         self._target_masses_kg = np.full(
-            requested_envs, 0.0, dtype=np.float64
+            requested_envs, float(cfg.target_mass_kg), dtype=np.float64
         )
         self._angle_of_repose_degrees = np.zeros(
             requested_envs, dtype=np.float64
@@ -1587,11 +1605,21 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
         self._rigid_powder_clouds: list[RigidPowderCloud] = []
         self._initial_grain_poses: list[np.ndarray] = []
         self._initial_grain_velocities: list[np.ndarray] = []
+        # Explicit collector seeds are consumed once by the corresponding reset.
+        # Ordinary task resets retain the authored baseline unless opted in.
+        self._next_refill_seeds: dict[int, int] = {}
+        self._last_refill_seed_by_env: list[int | None] = [
+            None
+        ] * requested_envs
         self._rigid_contact_models: list[RigidPowderContactModel] = []
-        self._rigid_absolute_step = 0
+        self._contact_step_by_env = [0] * requested_envs
+        self._policy_plans: list[PolicyMotion] | None = None
+        self._policy_tick = 0
+        self._policy_end_states: dict[int, tuple[np.ndarray, np.ndarray]] = {}
         self._spoon_paths: list[str] = []
         self._powder_root_paths: list[str] = []
         self._material_paths: list[str] = []
+        self._spoon_material_paths: list[str] = []
         self._spoon_rigid_body_paths: list[str] = []
         self._spoon_root_transform_ops: list[UsdGeom.XformOp | None] = []
         self._spoon_root_scales: list[np.ndarray] = []
@@ -1660,13 +1688,17 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
             )
 
         self._last_policy_action = torch.zeros(
-            (self.num_envs, 4), dtype=torch.float32, device=self.device
+            (self.num_envs, 3), dtype=torch.float32, device=self.device
         )
         self._previous_mass_on_spoon_kg = torch.zeros(
             self.num_envs, dtype=torch.float32, device=self.device
         )
         self._previous_mass_valid = torch.zeros(
             self.num_envs, dtype=torch.bool, device=self.device
+        )
+        # Snapshot after reset preparation; fixed throughout each weighing task.
+        self._reward_initial_mass_kg = torch.zeros(
+            self.num_envs, dtype=torch.float32, device=self.device
         )
         self._success = torch.zeros(
             self.num_envs, dtype=torch.bool, device=self.device
@@ -1685,6 +1717,16 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
         self._last_evaluated_success = torch.zeros_like(self._success)
         self._last_evaluated_overshoot = torch.zeros_like(self._success)
         self._last_evaluated_timeout = torch.zeros_like(self._success)
+        self._action_mass_before_kg = torch.zeros_like(self._reward_initial_mass_kg)
+        self._last_action_mass_change_kg = torch.zeros_like(self._reward_initial_mass_kg)
+        self._last_evaluated_initial_mass_kg = torch.zeros_like(self._reward_initial_mass_kg)
+        self._last_evaluated_before_mass_kg = torch.zeros_like(self._reward_initial_mass_kg)
+        self._last_evaluated_observation = torch.zeros(
+            (self.num_envs, 8), dtype=torch.float32, device=self.device
+        )
+        self._episode_action_count = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
+        self._last_evaluated_action_count = torch.zeros_like(self._episode_action_count)
+        self._precision_result: dict[str, torch.Tensor] | None = None
 
         for env_id in range(self.num_envs):
             origin = self._env_origins[env_id]
@@ -1734,7 +1776,7 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
     @staticmethod
     def _base_powder_parameters(cfg: PowderWeighingEnvCfg) -> dict[str, Any]:
         powder = cfg.powder
-        return {
+        parameters = {
             "center": tuple(powder.center),
             "size": tuple(powder.size),
             "block_bottom_z": float(powder.block_bottom_z),
@@ -1763,6 +1805,11 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
             "spacing_scale": float(powder.spacing_scale),
             "color": tuple(powder.color),
         }
+        for name in SURFACE_FIELDS:
+            value = getattr(powder, name, None)
+            if value is not None:
+                parameters[name] = float(value)
+        return parameters
 
     @staticmethod
     def _maximum_envelope_radius_scale(parameters: dict[str, Any]) -> float:
@@ -1799,6 +1846,9 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
         return f"/World/envs/env_{env_id}/Powder"
 
     def _setup_scene(self) -> None:
+        # Host tensor views allow PhysX kinematic targets on this backend.
+        # Keep GPU dynamics enabled; set before the first scene reset.
+        carb.settings.get_settings().set_bool("/physics/suppressReadback", False)
         stage = omni.usd.get_context().get_stage()
         usd_path = str(Path(self.cfg.usd_path).resolve())
         if not Path(usd_path).is_file():
@@ -1840,6 +1890,7 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
             self._spoon_paths.append(spoon_path)
             self._powder_root_paths.append(powder_path)
             self._material_paths.append(f"{powder_path}/PhysicsMaterial")
+            self._spoon_material_paths.append(f"{env_root}/SpoonContactMaterial")
 
             spoon_prim = stage.DefinePrim(spoon_path, "Xform")
             spoon_prim.GetReferences().AddReference(
@@ -1864,6 +1915,15 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
                     parameters["initial_jitter_radius_fraction"]
                 ),
             )
+            local_min = positions.min(axis=0)
+            local_max = positions.max(axis=0)
+            print(
+                "[PowderParallel] initial charge "
+                f"env={env_id} grid={grid_shape} "
+                f"local_bounds=({local_min[0]:.6f},{local_min[1]:.6f},{local_min[2]:.6f}).."
+                f"({local_max[0]:.6f},{local_max[1]:.6f},{local_max[2]:.6f})",
+                flush=True,
+            )
             cloud = create_rigid_powder(
                 stage=stage,
                 positions=positions,
@@ -1878,7 +1938,11 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
                 angular_damping=float(parameters["angular_damping"]),
                 shape=str(parameters["shape"]),
                 trimer_fraction=float(parameters["trimer_fraction"]),
-                shape_seed=int(self.cfg.seed) + 1_000_003 + env_id,
+                shape_seed=int(
+                    parameters.get(
+                        "shape_seed", int(self.cfg.seed) + 1_000_003 + env_id
+                    )
+                ),
                 lobe_radius_scale=float(parameters["lobe_radius_scale"]),
                 lobe_center_separation_scale=float(
                     parameters["lobe_center_separation_scale"]
@@ -1888,6 +1952,19 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
                 grid_shape=grid_shape,
             )
             self._rigid_powder_clouds.append(cloud)
+            # Encode both contacts before the first simulation reset. Each spoon
+            # receives its own material; referenced USD assets remain unchanged.
+            resolved = bind_contact_pair_friction(
+                stage, self._material_paths[env_id], spoon_path,
+                self._spoon_material_paths[env_id], parameters,
+            )
+            if resolved["model"] != "legacy-max":
+                print(
+                    f"[CONTACT_FRICTION] env={env_id} model={resolved['model']} "
+                    f"powder_pair={resolved['particle_particle']} "
+                    f"spoon_pair={resolved['particle_spoon']} "
+                    f"colliders={len(resolved['spoon_collider_paths'])}", flush=True,
+                )
 
         # Make all independently-authored rigid bodies visible to PhysX
         # before SimulationContext starts playback.
@@ -1902,9 +1979,11 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
         return
 
     def _apply_action(self) -> None:
-        for contact_model in self._rigid_contact_models:
-            contact_model.before_step(self._rigid_absolute_step)
-        self._rigid_absolute_step += 1
+        if self._policy_plans is not None:
+            self._apply_policy_tick()
+            return
+        for env_id in range(len(self._rigid_contact_models)):
+            self._advance_contact(env_id)
         for env_id in range(self.num_envs):
             phase = self._macro_phases[env_id]
             controller = self._motion_controllers[env_id]
@@ -1933,6 +2012,38 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
     def macro_action_phase(self) -> str:
         unique = set(self._macro_phases)
         return next(iter(unique)) if len(unique) == 1 else "mixed"
+
+    def _advance_contact(self, env_id: int) -> None:
+        self._rigid_contact_models[env_id].before_step(self._contact_step_by_env[env_id])
+        self._contact_step_by_env[env_id] += 1
+
+    def _apply_policy_tick(self) -> None:
+        tick = self._policy_tick
+        for env_id, plan in enumerate(self._policy_plans):
+            if tick < len(plan.poses):
+                self._advance_contact(env_id)
+                pose = plan.poses[tick]
+                self._spoon_positions[env_id] = pose[:3]
+                self._spoon_rpys[env_id] = pose[3:]
+                if tick + 1 == len(plan.poses):
+                    self._macro_phases[env_id] = self._MACRO_READY
+                    self._macro_completion_latches[env_id] = True
+            elif tick == len(plan.poses):
+                # This hook precedes simulation. The preceding tick has now
+                # physically completed the final settle; preserve that state.
+                cloud = self._rigid_powder_clouds[env_id]
+                self._policy_end_states[env_id] = (cloud.poses(), cloud.velocities())
+            self._write_spoon_pose(env_id)
+        self._policy_tick += 1
+
+    def _restore_policy_end_states(self) -> None:
+        # Only rows with surplus PhysX ticks need rewinding. Their cached DEM
+        # wrenches and local force-update clocks were held at the same boundary.
+        for env_id, (poses, velocities) in self._policy_end_states.items():
+            self._rigid_powder_clouds[env_id].set_poses_and_velocities(poses, velocities)
+        self._policy_end_states.clear()
+        self._last_metrics = None
+        self._metrics_step = -1
 
     @property
     def macro_action_phases(self) -> tuple[str, ...]:
@@ -2087,7 +2198,7 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
             raise ValueError("max_env_steps must be positive")
 
         zero_action = torch.zeros(
-            (self.num_envs, 4), dtype=torch.float32, device=self.device
+            (self.num_envs, 2), dtype=torch.float32, device=self.device
         )
         last_result = None
         completed = False
@@ -2132,11 +2243,15 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
         return observations, rewards, terminated, truncated, extras
 
     def step(self, action: torch.Tensor):
-        """Execute one batched SAC action as Roll then inclined Shake."""
+        """Execute batched Incline, Shake, pitch restoration, then fixed Roll.
+
+        The action is [speed_fraction, angle_fraction]. Reward and termination are
+        evaluated only after the fixed terminal Roll and its settling time.
+        """
         normalized_action = action.detach().to(
             device=self.device, dtype=torch.float32
         )
-        expected_shape = (self.num_envs, 4)
+        expected_shape = (self.num_envs, 2)
         if tuple(normalized_action.shape) != expected_shape:
             raise ValueError(
                 f"policy action must have shape {expected_shape}, "
@@ -2150,53 +2265,72 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
             decode_powder_action(row)
             for row in normalized_action.detach().cpu().numpy()
         ]
-        self._last_policy_action.copy_(normalized_action)
-        default_pitch = float(self.cfg.initial_spoon_rpy_degrees[1])
-        stages = (
-            (
-                MotionKind.ROLL,
-                [item.roll_amplitude_degrees for item in decoded],
-                float(self.cfg.roll_speed_factor),
-                float(self.cfg.roll_settle_time_s),
-                False,
-            ),
-            (
-                MotionKind.INCLINE,
-                [item.shake_incline_degrees for item in decoded],
-                [float(WEIGHING_INCLINE_SPEED_FACTOR)] * len(decoded),
-                0.0,
-                False,
-            ),
-            (
-                MotionKind.SHAKE,
-                [-item.shake_distance_m for item in decoded],
-                [item.shake_speed_factor for item in decoded],
-                0.0,
-                False,
-            ),
-            (
-                MotionKind.INCLINE,
-                default_pitch,
-                float(self.cfg.restore_speed_factor),
-                None,
-                True,
-            ),
+        if any(phase != self._MACRO_IDLE for phase in self._macro_phases):
+            raise RuntimeError("weighing action requires idle spoons")
+        active = ~torch.as_tensor(self._pending_initial_preparation, device=self.device, dtype=torch.bool)
+        if bool((active & (self._episode_action_count >= self.cfg.max_policy_actions)).any()):
+            raise RuntimeError("action-budget task already ended; reset before another action")
+        self._episode_action_count[active] += 1
+        self._action_mass_before_kg.copy_(
+            self.get_powder_metrics(force_refresh=True).mass_on_spoon_kg
         )
-        result = None
-        stage_records: list[dict[str, Any]] = []
-        for kind, amplitudes, speeds, settle_time, evaluate in stages:
-            result = self.step_macro(
-                kind,
-                amplitudes,
-                speeds,
-                settle_time_s=settle_time,
-                evaluate=evaluate,
+        self._precision_result = None
+        self._last_policy_action.copy_(torch.tensor([action_history(row) for row in normalized_action.detach().cpu().numpy()], device=self.device))
+        default_pitch = float(self.cfg.initial_spoon_rpy_degrees[1])
+        dt = float(self.cfg.sim.dt)
+        decimation = int(self.cfg.decimation)
+        settle_ticks = math.ceil(self.cfg.macro_settle_time_s / dt)
+        max_stage_ticks = int(self.cfg.macro_max_env_steps) * decimation
+        plans = []
+        for env_id, item in enumerate(decoded):
+            stages = (
+                ("incline", MotionCommand(MotionKind.INCLINE, item.shake_incline_degrees,
+                                         self.cfg.policy_incline_speed_factor), 0),
+                ("shake", MotionCommand(MotionKind.SHAKE, -item.shake_distance_m,
+                                        item.shake_speed_factor), 0),
+                ("restore", MotionCommand(MotionKind.INCLINE, default_pitch,
+                                          self.cfg.restore_speed_factor), settle_ticks),
+                ("roll", MotionCommand(MotionKind.ROLL, self.cfg.policy_end_roll_degrees,
+                                       self.cfg.roll_speed_factor), settle_ticks),
             )
-            stage_records.append(dict(result[4]["macro_action"]))
-        if result is None:
-            raise RuntimeError("composite policy action executed no stages")
+            pose = np.concatenate((self._spoon_positions[env_id], self._spoon_rpys[env_id]))
+            plans.append(plan_policy_motion(self._motion_controllers[env_id], pose,
+                                            stages, max_stage_ticks))
+        self._policy_plans = plans
+        self._policy_tick = 0
+        self._macro_phases[:] = [self._MACRO_MOVING] * self.num_envs
+        self._macro_completion_latches.fill(False)
+        internal_steps = math.ceil(max(len(plan.poses) for plan in plans) / decimation)
+        try:
+            # DirectRLEnv calls _apply_action once per physics tick, also
+            # between policy/control frames. Evaluate only the final frame.
+            for _ in range(internal_steps):
+                result = super().step(normalized_action)
+            if not self.macro_action_complete or self._precision_result is None:
+                raise RuntimeError("weighing plan ended without a completed transition")
+            self.finish_macro_action()
+        except BaseException:
+            self._cancel_macro_action()
+            raise
+        finally:
+            self._policy_plans = None
+            self._policy_end_states.clear()
         observations, rewards, terminated, truncated, extras = result
         extras = dict(extras)
+        # Keep primitive summaries for existing readers. Different spoons can
+        # now execute different primitives on the same physical tick.
+        stage_records = []
+        for stages_at_index in zip(*(plan.stages for plan in plans), strict=True):
+            first = stages_at_index[0]
+            ticks = max(stage["end_tick"] - stage["start_tick"] for stage in stages_at_index)
+            stage_records.append({
+                "name": first["name"], "kind": first["kind"],
+                "amplitudes": [stage["amplitude"] for stage in stages_at_index],
+                "speed_factors": [stage["speed_factor"] for stage in stages_at_index],
+                "internal_env_steps": math.ceil(ticks / decimation),
+                "simulated_time_s": ticks * dt, "completed": True,
+            })
+        extras["macro_action"] = stage_records[-1]
         extras["composite_action"] = {
             "normalized": normalized_action.detach().cpu().tolist(),
             "per_env": [
@@ -2204,37 +2338,51 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
                     "shake_distance_m": item.shake_distance_m,
                     "shake_speed_factor": item.shake_speed_factor,
                     "shake_incline_degrees": item.shake_incline_degrees,
-                    "roll_amplitude_degrees": item.roll_amplitude_degrees,
+                    "roll_amplitude_degrees": float(self.cfg.policy_end_roll_degrees),
+                    "roll_ignored": False,
+                    "stages": plan.stages,
                 }
-                for item in decoded
+                for item, plan in zip(decoded, plans, strict=True)
             ],
-            "roll_speed_factor": float(self.cfg.roll_speed_factor),
             "restore_speed_factor": float(self.cfg.restore_speed_factor),
-            "roll_settle_time_s": float(self.cfg.roll_settle_time_s),
             "default_pitch_degrees": default_pitch,
-            "internal_env_steps": sum(
-                int(stage["internal_env_steps"]) for stage in stage_records
-            ),
-            "simulated_time_s": sum(
-                float(stage["simulated_time_s"]) for stage in stage_records
-            ),
+            "physics_dt_s": dt,
+            "internal_env_steps": internal_steps,
+            "simulated_time_s": self._policy_tick * dt,
             "stages": stage_records,
             "completed": True,
         }
-        extras["task_outcome"] = {
-            "mass_on_spoon_kg": self._last_evaluated_mass_kg.detach()
-            .cpu()
-            .tolist(),
-            "target_mass_kg": self._last_evaluated_target_mass_kg.detach()
-            .cpu()
-            .tolist(),
-            "success": self._last_evaluated_success.detach().cpu().tolist(),
-            "overshoot": self._last_evaluated_overshoot.detach().cpu().tolist(),
-            "timeout": self._last_evaluated_timeout.detach().cpu().tolist(),
+        reference = self._last_evaluated_initial_mass_kg.clamp_min(1.0e-12)
+        outcome_tensors = {
+            "mass_on_spoon_kg": self._last_evaluated_mass_kg,
+            "target_mass_kg": self._last_evaluated_target_mass_kg,
+            "initial_mass_kg": self._last_evaluated_initial_mass_kg,
+            "mass_before_kg": self._last_evaluated_before_mass_kg,
+            "mass_change_kg": self._last_evaluated_mass_kg - self._last_evaluated_before_mass_kg,
+            "mass_drop_kg": self._last_evaluated_before_mass_kg - self._last_evaluated_mass_kg,
+            "mass_increase_anomaly": self._last_evaluated_mass_kg > self._last_evaluated_before_mass_kg + 1.e-9,
+            "action_count": self._last_evaluated_action_count,
+            "action_limit_reached": self._last_evaluated_timeout,
+            "error_initial_ratio": self._precision_result["error_after"],
+            "target_ratio_initial": self._last_evaluated_target_mass_kg / reference,
+            "success": self._last_evaluated_success,
+            "overshoot": self._last_evaluated_overshoot,
+            "timeout": self._last_evaluated_timeout,
+            "reward_progress": self._precision_result["reward_progress"],
+            "reward_terminal": self._precision_result["reward_terminal"],
+            "reward_step_drop_penalty": self._precision_result["reward_step_drop_penalty"],
+            "step_drop_ratio": self._precision_result["step_drop_ratio"],
+            "step_drop_excess_ratio": self._precision_result["step_drop_excess_ratio"],
+            "reward_total": self._precision_result["reward_total"],
         }
+        extras["task_outcome"] = {
+            key: value.detach().cpu().tolist() for key, value in outcome_tensors.items()
+        }
+        # The worker replaces done replay rows with this pre-reset raw state.
+        extras["terminal_observation"] = self._last_evaluated_observation.clone()
         if (
             bool(self.cfg.auto_prepare_resets)
-            and bool(np.any(self._pending_initial_preparation))
+            and bool(np.all(self._pending_initial_preparation))
         ):
             # Preparation advances DirectRLEnv again. Preserve the completed
             # policy transition before those internal steps reuse buffers.
@@ -2311,7 +2459,7 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
             env_ids=ids,
         )
         zero_action = torch.zeros(
-            (self.num_envs, 4), dtype=torch.float32, device=self.device
+            (self.num_envs, 2), dtype=torch.float32, device=self.device
         )
         step_limit = int(self.cfg.macro_max_env_steps)
         for internal_steps in range(1, step_limit + 1):
@@ -2389,11 +2537,14 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
         self.episode_length_buf[ids] = 0
         self._last_metrics = None
         self._metrics_step = -1
-        self._initialize_episode_mass_and_target(ids)
         self._cached_policy_observation = None
         self._previous_mass_on_spoon_kg[ids] = 0.0
         self._previous_mass_valid[ids] = False
         self._last_policy_action[ids] = 0.0
+        self._capture_reward_initial_mass(ids)
+        self._sample_prepared_targets(ids)
+        self._last_action_mass_change_kg[ids] = 0.0
+        self._action_mass_before_kg[ids] = self._reward_initial_mass_kg[ids]
         observation = self._get_observations()["policy"]
         record = {
             "env_ids": ids,
@@ -2480,6 +2631,10 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
         for collision_prim in collision_prims:
             if not collision_prim.IsA(UsdGeom.Mesh):
                 continue
+            # Contact offset is one tenth of the nominal particle radius.
+            physx_collision = PhysxSchema.PhysxCollisionAPI.Apply(collision_prim)
+            physx_collision.CreateRestOffsetAttr().Set(0.0)
+            physx_collision.CreateContactOffsetAttr().Set(0.1 * self.cfg.powder.particle_radius)
             mesh_collision = UsdPhysics.MeshCollisionAPI.Get(
                 stage, collision_prim.GetPath()
             )
@@ -2554,6 +2709,12 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
                     f"failed to create spoon PhysX view for env {env_id}: {path}"
                 )
             tensor_device = str(view.get_transforms().device)
+            if tensor_device != "cpu":
+                raise RuntimeError(
+                    "Friction-fix driver requires host tensor views for "
+                    "kinematic targets; suppressReadback must be False "
+                    "before the first PhysX reset."
+                )
             if self._spoon_tensor_device is None:
                 self._spoon_tensor_device = tensor_device
                 self._spoon_indices = wp.array(
@@ -2597,13 +2758,16 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
         if view is None:
             return
         pose = self._spoon_body_pose(env_id).view(wp.float32)
-        # Isaac Sim 6.0's PhysX GPU rigid-body backend does not implement
-        # set_kinematic_targets.  The spoon is still authored kinematic; write
-        # the Ruckig pose directly at every 1 ms physics tick.  This is also
-        # used for reset teleports, so CPU and CUDA views share one supported
-        # code path.
-        view.set_transforms(pose, self._spoon_indices)
-        self._sync_spoon_visual_pose(env_id)
+        if teleport:
+            view.set_transforms(pose, self._spoon_indices)
+            self._sync_spoon_visual_pose(env_id)
+            # Clear any pending motion target across reset/state restoration.
+            view.set_kinematic_targets(pose, self._spoon_indices)
+        else:
+            # Let PhysX move the collision surface during the step so contact
+            # constraints see its motion. Do not overwrite the physical USD
+            # transform here: that would teleport the body before its target.
+            view.set_kinematic_targets(pose, self._spoon_indices)
 
     def _sync_spoon_visual_pose(self, env_id: int) -> None:
         transform_op = self._spoon_root_transform_ops[env_id]
@@ -2632,75 +2796,48 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
         transform.SetTranslation(Gf.Vec3d(*map(float, local_position)))
         transform_op.Set(transform.GetMatrix())
 
+    def _build_policy_observation(
+        self, current_mass_kg: torch.Tensor, *, mask_pending: bool = True
+    ) -> torch.Tensor:
+        """Build raw policy state without modifying the action history."""
+        reference = self._reward_initial_mass_kg.clamp_min(1.0e-12)
+        target = torch.as_tensor(
+            self._target_masses_kg, dtype=torch.float32, device=self.device
+        )
+        aor = torch.as_tensor(
+            self._angle_of_repose_degrees / 60.0,
+            dtype=torch.float32, device=self.device,
+        )
+        policy = torch.cat((
+            (current_mass_kg / reference)[:, None],
+            (target / reference)[:, None],
+            (-self._last_action_mass_change_kg / reference)[:, None],
+            aor[:, None], self._last_policy_action,
+            ((self._episode_action_count + 1).clamp(max=self.cfg.max_policy_actions)
+             / float(self.cfg.max_policy_actions))[:, None],
+        ), dim=-1)
+        if mask_pending:
+            # Finished training slots remain inactive until the whole batch
+            # closes. Their unprepared refill is not another policy task.
+            pending = torch.as_tensor(
+                self._pending_initial_preparation, device=self.device, dtype=torch.bool
+            )
+            policy[pending, 0] = 1.0
+            policy[pending, 1] = 0.5
+            policy[pending, 2] = 0.0
+            policy[pending, 4:7] = 0.0
+            policy[pending, 7] = 1.0 / float(self.cfg.max_policy_actions)
+        return policy
+
     def _get_observations(self) -> dict[str, torch.Tensor]:
         if (
-            (
-                not self.macro_action_complete
-                or self._defer_macro_evaluation
-                or self._initial_preparation_active
-            )
+            (not self.macro_action_complete or self._defer_macro_evaluation
+             or self._initial_preparation_active)
             and self._cached_policy_observation is not None
         ):
             return {"policy": self._cached_policy_observation}
-        metrics = self.get_powder_metrics()
-        current_mass = metrics.mass_on_spoon_kg.reshape(self.num_envs)
-        initial_mass = torch.as_tensor(
-            self._initial_mass_on_spoon_kg,
-            dtype=torch.float32,
-            device=self.device,
-        )
-        valid_initial = initial_mass > 0.0
-        safe_initial_mass = initial_mass.clamp_min(1.0e-12)
-        target_mass = torch.as_tensor(
-            self._target_masses_kg,
-            dtype=torch.float32,
-            device=self.device,
-        ).clamp_min(1.0e-12)
-        if self._previous_mass_on_spoon_kg is None:
-            mass_change = torch.zeros_like(current_mass)
-        else:
-            mass_change = (
-                self._previous_mass_on_spoon_kg - current_mass
-            ) / safe_initial_mass
-            if self._previous_mass_valid is not None:
-                mass_change = torch.where(
-                    self._previous_mass_valid,
-                    mass_change,
-                    torch.zeros_like(mass_change),
-                )
-            mass_change = mass_change.clamp_min(0.0)
-        last_action = (
-            self._last_policy_action
-            if self._last_policy_action is not None
-            else torch.zeros(
-                (self.num_envs, 4),
-                dtype=torch.float32,
-                device=self.device,
-            )
-        )
-        normalized_aor = torch.as_tensor(
-            (self._angle_of_repose_degrees - 15.0) / 35.0,
-            dtype=torch.float32,
-            device=self.device,
-        )
-        policy = torch.cat(
-            (
-                (current_mass / safe_initial_mass)[:, None],
-                (target_mass / safe_initial_mass)[:, None],
-                mass_change[:, None],
-                normalized_aor[:, None],
-                last_action,
-            ),
-            dim=-1,
-        )
-        if self._previous_mass_on_spoon_kg is not None:
-            self._previous_mass_on_spoon_kg.copy_(current_mass)
-        if self._previous_mass_valid is not None:
-            self._previous_mass_valid.fill_(True)
-        policy = torch.where(
-            valid_initial[:, None],
-            policy,
-            torch.zeros_like(policy),
+        policy = self._build_policy_observation(
+            self.get_powder_metrics().mass_on_spoon_kg.reshape(self.num_envs)
         )
         self._cached_policy_observation = policy
         return {"policy": policy}
@@ -2729,90 +2866,86 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
             )
         return reward
 
-    def _compute_custom_reward(self, metrics: PowderMetrics) -> torch.Tensor:
-        initial_mass = torch.as_tensor(
-            self._initial_mass_on_spoon_kg,
-            dtype=torch.float32,
-            device=self.device,
-        ).clamp_min(1.0e-12)
-        target_mass = torch.as_tensor(
-            self._target_masses_kg,
-            dtype=torch.float32,
-            device=self.device,
-        ).clamp_min(1.0e-12)
-        mass_error = torch.abs(
-            metrics.mass_on_spoon_kg / initial_mass - target_mass / initial_mass
+    def _precision_objective(self, metrics: PowderMetrics) -> dict[str, torch.Tensor]:
+        cfg = self.cfg
+        return compute_precision_objective(
+            self._action_mass_before_kg, metrics.mass_on_spoon_kg,
+            torch.as_tensor(self._target_masses_kg, dtype=torch.float32, device=self.device),
+            self._reward_initial_mass_kg.clamp_min(1.0e-12),
+            self._episode_action_count >= self.cfg.max_policy_actions,
+            tolerance=float(cfg.success_tolerance_ratio),
+            progress_weight=float(cfg.reward_progress_weight),
+            step_cost=float(cfg.reward_step_cost),
+            success_bonus=float(cfg.reward_success_bonus),
+            precision_bonus=float(cfg.reward_precision_bonus),
+            overshoot_penalty=float(cfg.reward_overshoot_penalty),
+            overshoot_error_weight=float(cfg.reward_overshoot_error_weight),
+            timeout_penalty=float(cfg.reward_timeout_penalty),
+            timeout_error_weight=float(cfg.reward_timeout_error_weight),
+            step_drop_limit=float(cfg.reward_step_drop_limit),
+            step_drop_weight=float(cfg.reward_step_drop_weight),
         )
-        return (
-            -float(self.cfg.reward_mass_error_weight) * mass_error
-            + float(self.cfg.reward_success_bonus) * self._success.float()
-            - float(self.cfg.reward_overshoot_penalty) * self._overshoot.float()
-        ).reshape(self.num_envs)
+
+    def _compute_custom_reward(self, metrics: PowderMetrics) -> torch.Tensor:
+        # Isaac calls _get_dones before _get_rewards and then auto-resets.
+        # Reuse exactly that boundary evaluation, never a post-reset mass.
+        if self._precision_result is None:
+            raise RuntimeError("reward requested before complete-action outcome")
+        return self._precision_result["reward_total"].clone()
 
     def _get_dones(self) -> tuple[torch.Tensor, torch.Tensor]:
-        zeros = torch.zeros(
-            self.num_envs, dtype=torch.bool, device=self.device
-        )
-        # Intermediate primitive boundaries are internal to one policy action.
-        # Deferring timeout here prevents a fast environment from resetting
-        # while other environments are still completing the same batch.
-        if (
-            not self.macro_action_complete
-            or self._defer_macro_evaluation
-            or self._initial_preparation_active
-        ):
+        zeros = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        if (not self.macro_action_complete or self._defer_macro_evaluation
+                or self._initial_preparation_active):
             return zeros, zeros.clone()
+        if self._policy_plans is not None:
+            self._restore_policy_end_states()
         metrics = self.get_powder_metrics()
-        mass = metrics.mass_on_spoon_kg
-        target_mass = torch.as_tensor(
-            self._target_masses_kg,
-            dtype=torch.float32,
-            device=self.device,
-        ).clamp_min(1.0e-12)
-        tolerance = float(self.cfg.success_tolerance_ratio)
-        lower = target_mass * (1.0 - tolerance)
-        upper = target_mass * (1.0 + tolerance)
-        success = (mass >= lower) & (mass <= upper)
-        overshoot = mass < lower
+        result = self._precision_objective(metrics)
+        active = ~torch.as_tensor(
+            self._pending_initial_preparation, device=self.device, dtype=torch.bool
+        )
+        for key in ("success", "overshoot", "timeout"):
+            result[key] = result[key] & active
+        for key in ("reward_progress", "reward_terminal", "reward_step_drop_penalty", "reward_total",
+                    "step_drop_ratio", "step_drop_excess_ratio"):
+            result[key] = torch.where(active, result[key], torch.zeros_like(result[key]))
+        self._precision_result = result
+        success, overshoot, timeout = (result[k] for k in ("success", "overshoot", "timeout"))
         self._success.copy_(success)
         self._overshoot.copy_(overshoot)
-        timeout = self.episode_length_buf >= self.max_episode_length - 1
-        self._last_evaluated_mass_kg.copy_(metrics.mass_on_spoon_kg)
-        self._last_evaluated_target_mass_kg.copy_(
-            torch.as_tensor(
-                self._target_masses_kg,
-                dtype=torch.float32,
-                device=self.device,
-            )
+        self._last_action_mass_change_kg[active] = (
+            metrics.mass_on_spoon_kg[active] - self._action_mass_before_kg[active]
         )
+        self._last_evaluated_mass_kg.copy_(metrics.mass_on_spoon_kg)
+        self._last_evaluated_before_mass_kg.copy_(self._action_mass_before_kg)
+        self._last_evaluated_initial_mass_kg.copy_(self._reward_initial_mass_kg)
+        self._last_evaluated_target_mass_kg.copy_(torch.as_tensor(
+            self._target_masses_kg, dtype=torch.float32, device=self.device
+        ))
         self._last_evaluated_success.copy_(success)
         self._last_evaluated_overshoot.copy_(overshoot)
         self._last_evaluated_timeout.copy_(timeout)
-        return success | overshoot, timeout
-
-    def _initialize_episode_mass_and_target(self, env_ids: Sequence[int]) -> None:
-        """Measure M0 after reset preparation and sample one fixed target ratio."""
-
-        ids = list(env_ids)
-        if not ids:
-            return
-        metrics = self.get_powder_metrics(force_refresh=True)
-        initial = metrics.mass_on_spoon_kg.detach().cpu().numpy().astype(np.float64)
-        if not np.isfinite(initial[ids]).all() or np.any(initial[ids] <= 0.0):
-            raise RuntimeError("reset produced a non-positive initial powder mass")
-        self._initial_mass_on_spoon_kg[ids] = initial[ids]
-        low, high = map(float, self.cfg.target_ratio_range)
-        self._target_masses_kg[ids] = initial[ids] * self._rng.uniform(
-            low, high, size=len(ids)
-        )
+        self._last_evaluated_action_count.copy_(self._episode_action_count)
+        self._last_evaluated_observation.copy_(self._build_policy_observation(
+            metrics.mass_on_spoon_kg, mask_pending=False
+        ))
+        # The ten-action budget is an intrinsic terminal condition (no bootstrap).
+        return success | overshoot | timeout, torch.zeros_like(timeout)
 
     def _reset_idx(self, env_ids: Sequence[int] | torch.Tensor | None) -> None:
         super()._reset_idx(env_ids)
         ids = self._env_ids(env_ids)
-        self._initial_mass_on_spoon_kg[ids] = 0.0
-        self._target_masses_kg[ids] = 0.0
+        # Actual targets are sampled after physical reset preparation.
+        self._target_masses_kg[ids] = float(self.cfg.target_mass_kg)
         self._pending_initial_preparation[ids] = True
-        self._randomize_powder_material(ids)
+        # A seeded refill changes only initial grain placement. Preserve the
+        # current material parameters for explicitly seeded environments.
+        material_ids = [
+            env_id for env_id in ids if env_id not in self._next_refill_seeds
+        ]
+        if material_ids:
+            self._randomize_powder_material(material_ids)
         base_position = np.asarray(
             self.cfg.initial_spoon_position, dtype=np.float64
         )
@@ -2837,9 +2970,74 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
             self._previous_mass_valid[ids] = False
         if self._last_policy_action is not None:
             self._last_policy_action[ids] = 0.0
+        if hasattr(self, "_last_action_mass_change_kg"):
+            self._last_action_mass_change_kg[ids] = 0.0
+        if hasattr(self, "_episode_action_count"):
+            self._episode_action_count[ids] = 0
         if hasattr(self, "_success"):
             self._success[ids] = False
             self._overshoot[ids] = False
+
+    def _total_charge_mass_kg(self, env_id: int) -> float:
+        """Return the configured mass of one fresh powder charge."""
+        params = self._runtime_powder_parameters[env_id]
+        return float(
+            int(params["particle_count"])
+            * nominal_sphere_mass_kg(
+                float(params["particle_radius"]),
+                float(params["density"]),
+            )
+            * float(params["numerical_mass_scale"])
+        )
+
+    def set_next_refill_seeds(
+        self,
+        seeds: Sequence[int],
+        env_ids: Sequence[int] | torch.Tensor | None = None,
+    ) -> None:
+        """Queue actual independent initial placements for the next reset.
+
+        Supply one seed per selected environment, including any padded batch
+        rows. The next reset regenerates grain jitter and orientations from
+        each seed, clears velocities, and runs the normal initial preparation.
+        Grain shapes/materials remain fixed. Reusing a seed reproduces the
+        same initial placement; this does not promise bitwise PhysX trajectories.
+        Seeds are consumed only after their grain state is successfully applied.
+        """
+        ids = self._env_ids(env_ids)
+        if len(set(ids)) != len(ids):
+            raise ValueError("refill environment ids must be unique")
+        values = validate_refill_seeds(seeds, len(ids))
+        for env_id, seed in zip(ids, values, strict=True):
+            self._next_refill_seeds[env_id] = seed
+
+    def reset_independent_refill(
+        self,
+        seeds: Sequence[int],
+        env_ids: Sequence[int] | torch.Tensor | None = None,
+        *args,
+        **kwargs,
+    ):
+        """Queue seeds and perform a normal reset with independent placement."""
+        self.set_next_refill_seeds(seeds, env_ids=env_ids)
+        return self.reset(*args, **kwargs)
+
+    @property
+    def last_refill_seed_by_env(self) -> tuple[int | None, ...]:
+        """Return the most recently consumed explicit seed for every env."""
+        return tuple(self._last_refill_seed_by_env)
+
+    def get_last_refill_seeds(
+        self,
+        env_ids: Sequence[int] | torch.Tensor | None = None,
+    ) -> dict[int, int]:
+        """Return consumed explicit refill seeds, keyed by environment id."""
+        ids = self._env_ids(env_ids)
+        return {
+            env_id: int(seed)
+            for env_id in ids
+            if (seed := self._last_refill_seed_by_env[env_id]) is not None
+        }
 
     def _restore_rigid_grain_blocks(self, env_ids: Sequence[int]) -> None:
         for env_id in env_ids:
@@ -2847,13 +3045,30 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
                 env_id >= len(self._rigid_powder_clouds)
                 or env_id >= len(self._initial_grain_poses)
             ):
+                if env_id in self._next_refill_seeds:
+                    raise RuntimeError("cannot apply a refill before grain initialization")
                 continue
+            refill_seed = self._next_refill_seeds.get(env_id)
+            if refill_seed is None:
+                poses = self._initial_grain_poses[env_id]
+                velocities = self._initial_grain_velocities[env_id]
+            else:
+                parameters = self._runtime_powder_parameters[env_id]
+                poses, velocities = make_refill_state(
+                    parameters,
+                    self._env_origins[env_id],
+                    refill_seed,
+                    self._maximum_envelope_radius_scale(parameters),
+                    make_spoon_block_grain_poses,
+                )
             self._rigid_powder_clouds[env_id].set_poses_and_velocities(
-                self._initial_grain_poses[env_id],
-                self._initial_grain_velocities[env_id],
+                poses, velocities,
             )
             if env_id < len(self._rigid_contact_models):
                 self._rigid_contact_models[env_id].invalidate()
+            if refill_seed is not None:
+                self._last_refill_seed_by_env[env_id] = int(refill_seed)
+            self._next_refill_seeds.pop(env_id, None)
 
     def set_reward_function(
         self, reward_function: RewardFunction | None
@@ -2886,10 +3101,10 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
         self._target_masses_kg[ids] = target_values
         if self._cached_policy_observation is not None:
             self._cached_policy_observation[ids, 1] = torch.as_tensor(
-                target_values / np.maximum(self._initial_mass_on_spoon_kg[ids], 1.0e-12),
+                target_values,
                 dtype=torch.float32,
                 device=self.device,
-            )
+            ) / self._reward_initial_mass_kg[ids].clamp_min(1.0e-12)
 
     def get_target_masses_kg(self) -> np.ndarray:
         """Return a copy of the current per-environment targets."""
@@ -2910,16 +3125,12 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
             angle_values = np.full(len(ids), angle_values.item())
         if angle_values.size != len(ids):
             raise ValueError("AoR count must be one or match env_ids")
-        if (
-            not np.isfinite(angle_values).all()
-            or np.any(angle_values < 15.0)
-            or np.any(angle_values > 50.0)
-        ):
-            raise ValueError("AoR values must be finite and lie in [15, 50] degrees")
+        if not np.isfinite(angle_values).all() or np.any(angle_values <= 0.0):
+            raise ValueError("AoR values must be positive and finite")
         self._angle_of_repose_degrees[ids] = angle_values
         if self._cached_policy_observation is not None:
             self._cached_policy_observation[ids, 3] = torch.as_tensor(
-                (angle_values - 15.0) / 35.0,
+                angle_values / 60.0,
                 dtype=torch.float32,
                 device=self.device,
             )
@@ -2930,15 +3141,44 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
     def refresh_reset_observations(
         self, env_ids: Sequence[int] | torch.Tensor
     ) -> torch.Tensor:
-        """Refresh reset rows after assigning new per-environment material."""
+        """Start selected task rows from their measured physical reset state."""
         ids = self._env_ids(env_ids)
-        if np.any(self._initial_mass_on_spoon_kg[ids] <= 0.0):
-            self._initialize_episode_mass_and_target(ids)
-        self._cached_policy_observation = None
-        if self._previous_mass_on_spoon_kg is not None:
-            self._previous_mass_valid[ids] = False
-            self._last_policy_action[ids] = 0.0
-        return self._get_observations()["policy"]
+        metrics = self.get_powder_metrics(force_refresh=True)
+        self._capture_reward_initial_mass(ids, metrics)
+        self._episode_action_count[ids] = 0
+        self._sample_prepared_targets(ids)
+        self._last_action_mass_change_kg[ids] = 0.0
+        self._action_mass_before_kg[ids] = self._reward_initial_mass_kg[ids]
+        self._last_policy_action[ids] = 0.0
+        self._pending_initial_preparation[ids] = False
+        observation = self._build_policy_observation(metrics.mass_on_spoon_kg)
+        self._cached_policy_observation = observation
+        return observation
+
+    def _capture_reward_initial_mass(
+        self, ids: Sequence[int], metrics: PowderMetrics | None = None
+    ) -> None:
+        """Freeze the measured starting load, not the authored charge mass."""
+        if metrics is None:
+            metrics = self.get_powder_metrics(force_refresh=True)
+        measured = metrics.mass_on_spoon_kg[ids].detach()
+        if not bool(torch.isfinite(measured).all()) or bool((measured <= 0).any()):
+            raise RuntimeError("reset preparation produced an empty or invalid spoon load")
+        self._reward_initial_mass_kg[ids] = measured
+
+    def _sample_prepared_targets(self, ids: Sequence[int]) -> None:
+        """Choose a fresh continuous remaining-mass target from measured M0."""
+        if bool(self.cfg.use_target_ratio):
+            low, high = map(float, self.cfg.target_ratio_range)
+            if not 0.0 < low < high < 1.0:
+                raise ValueError("target_ratio_range must satisfy 0 < low < high < 1")
+            reference = self._reward_initial_mass_kg[ids].detach().cpu().numpy()
+            self._target_masses_kg[ids] = self._target_rng.uniform(low, high, len(ids)) * reference
+        elif bool(self.cfg.randomize_target_mass):
+            low, high = map(float, self.cfg.target_mass_range_mg)
+            self._target_masses_kg[ids] = self._target_rng.uniform(low, high, len(ids)) * 1.0e-6
+        else:
+            self._target_masses_kg[ids] = float(self.cfg.target_mass_kg)
 
     def get_powder_parameters(self, env_id: int | None = None) -> dict[str, Any]:
         if env_id is None:
@@ -2946,6 +3186,17 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
         if env_id < 0 or env_id >= self.num_envs:
             raise IndexError(env_id)
         return dict(self._runtime_powder_parameters[env_id])
+
+    def get_contact_friction_parameters(self, env_id: int = 0) -> dict[str, Any]:
+        """Audit the selected environment's live USD materials and bindings."""
+        if env_id < 0 or env_id >= self.num_envs:
+            raise IndexError(env_id)
+        return inspect_contact_pair_friction(
+            omni.usd.get_context().get_stage(), self._material_paths[env_id],
+            self._spoon_paths[env_id], self._spoon_material_paths[env_id],
+            self._runtime_powder_parameters[env_id],
+        )
+
 
     def set_powder_material_parameters(
         self,
@@ -2962,7 +3213,7 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
             "angular_damping",
             "cohesion_bond_number",
             "rolling_resistance_coefficient",
-        }
+        } | SURFACE_FIELDS
         unknown = set(parameters) - allowed
         if unknown:
             geometry = unknown & self._GEOMETRY_PARAMETERS
@@ -2995,26 +3246,24 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
                 raise ValueError("dynamic_friction cannot exceed static_friction")
             if float(merged["restitution"]) > 1.0:
                 raise ValueError("restitution cannot exceed one")
+            # Reject an inconsistent pair before modifying any scene material.
+            resolve_contact_pair_friction(merged)
 
             cloud = self._rigid_powder_clouds[env_id]
             if "density" in values:
                 value = values["density"]
                 self._rigid_powder_clouds[env_id].set_density(value)
             stage = omni.usd.get_context().get_stage()
-            if {"static_friction", "dynamic_friction", "restitution"} & values.keys():
+            if ({"static_friction", "dynamic_friction", "restitution"} | SURFACE_FIELDS) & values.keys():
                 material_prim = stage.GetPrimAtPath(self._material_paths[env_id])
                 if not material_prim.IsValid():
                     raise RuntimeError(
                         f"powder material not found: {self._material_paths[env_id]}"
                     )
-                material = UsdPhysics.MaterialAPI(material_prim)
-                material.CreateStaticFrictionAttr().Set(
-                    float(merged["static_friction"])
+                bind_contact_pair_friction(
+                    stage, self._material_paths[env_id], self._spoon_paths[env_id],
+                    self._spoon_material_paths[env_id], merged,
                 )
-                material.CreateDynamicFrictionAttr().Set(
-                    float(merged["dynamic_friction"])
-                )
-                material.CreateRestitutionAttr().Set(float(merged["restitution"]))
             if {"linear_damping", "angular_damping"} & values.keys():
                 for grain_index in range(cloud.count):
                     grain_path = f"{cloud.root_path}/Grain_{grain_index:05d}"
@@ -3414,7 +3663,6 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
             raise RuntimeError("all probe macros must finish before weighing starts")
         self.episode_length_buf[ids] = 0
         self._cached_policy_observation = None
-        self._initialize_episode_mass_and_target(ids)
         self._previous_mass_on_spoon_kg[ids] = 0.0
         self._previous_mass_valid[ids] = False
         self._last_policy_action[ids] = 0.0
@@ -3469,7 +3717,7 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
                 settle_time_s=settle_time_s,
             )
             zero_action = torch.zeros(
-                (self.num_envs, 4), dtype=torch.float32, device=self.device
+                (self.num_envs, 2), dtype=torch.float32, device=self.device
             )
             for internal_step in range(1, step_limit + 1):
                 last_result = super().step(zero_action)
@@ -3546,4 +3794,3 @@ class ParallelPowderWeighingDirectEnv(DirectRLEnv):
 
 # Preserve the original import contract used by the runner and trainer.
 PowderWeighingDirectEnv = ParallelPowderWeighingDirectEnv
-
