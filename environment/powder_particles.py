@@ -40,7 +40,7 @@ def create_powder_particles(
     physics_scene_path: str,
     center=(0.0, 0.0, 1.01),#粒子释放中心位置
     size=(0.15, 0.15, 0.15),#粒子体积
-    particle_radius=0.0005, #半径
+    particle_radius=0.00015, #半径
     density=1200.0,#密度 kg/m^3
     friction=0.6,#(粒子-勺子)
     particle_friction_scale=1.0,#粒子间阻力相较于粒子-勺子的比例
@@ -226,3 +226,4 @@ def create_powder_particles(
         f"{friction * particle_friction_scale}"
     )
     return points
+

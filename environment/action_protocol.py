@@ -1,4 +1,8 @@
-"""Decode the normalized continuous action used by the SAC policy."""
+"""Decode the normalized continuous action used by the SAC policy.
+
+Three policy outputs control Shake distance, Shake speed and Incline angle.
+The environment appends a fixed 5-degree Roll, with no policy Roll output.
+"""
 
 from __future__ import annotations
 
@@ -9,31 +13,26 @@ import numpy as np
 
 
 SHAKE_MIN_DISTANCE_M = 0.002
-SHAKE_MAX_DISTANCE_M = 0.015
+SHAKE_MAX_DISTANCE_M = 0.012
 SHAKE_MIN_SPEED_FACTOR = 0.1
-SHAKE_MAX_SPEED_FACTOR = 0.25
+SHAKE_MAX_SPEED_FACTOR = 0.2
 SHAKE_LEVEL_INCLINE_DEGREES = 0.0
 # The large-spoon USD points its bowl along local +X.  With the pose
 # convention used by the controller, positive pitch therefore lowers the tip.
-SHAKE_MAX_DOWNWARD_INCLINE_DEGREES = 30.0
-ROLL_MAX_AMPLITUDE_DEGREES = 15.0
+SHAKE_MAX_DOWNWARD_INCLINE_DEGREES = 20.0
 
 
 @dataclass(frozen=True)
 class DecodedPowderAction:
-    """Physical parameters for one Roll-then-Shake policy action."""
+    """Physical parameters for one Incline-then-Shake policy action."""
 
     shake_distance_m: float
     shake_speed_factor: float
     shake_incline_degrees: float
-    roll_amplitude_degrees: float
 
 
-# Endpoint probe protocol.  A probe is deliberately smaller than the
-# weighing action: Roll is a preparation operation and is not selected by the
-# perception policy.  Incline speed is fixed, while Shake speed is learned.
 PROBE_MIN_SHAKE_DISTANCE_M = 0.002
-PROBE_MAX_SHAKE_DISTANCE_M = 0.015
+PROBE_MAX_SHAKE_DISTANCE_M = 0.016
 PROBE_MIN_SHAKE_SPEED_FACTOR = 0.10
 PROBE_MAX_SHAKE_SPEED_FACTOR = 0.25
 PROBE_MAX_INCLINE_DEGREES = 30.0
@@ -52,60 +51,42 @@ class ProbeAction:
         kind = str(self.kind).lower()
         if kind not in {"incline", "shake"}:
             raise ValueError("probe kind must be 'incline' or 'shake'")
-        if not np.isfinite(float(self.amplitude)):
-            raise ValueError("probe amplitude must be finite")
-        if float(self.amplitude) < 0.0:
-            raise ValueError("probe amplitude must be non-negative")
+        if not np.isfinite(float(self.amplitude)) or float(self.amplitude) < 0.0:
+            raise ValueError("probe amplitude must be finite and non-negative")
         if not np.isfinite(float(self.speed_factor)) or float(self.speed_factor) <= 0.0:
             raise ValueError("probe speed_factor must be positive and finite")
 
 
 def decode_probe_action(action: Sequence[float] | np.ndarray) -> ProbeAction:
-    """Decode a normalized ``[kind, amplitude, speed]`` probe vector.
-
-    ``kind`` is represented by a binary value (0 = Incline, 1 = Shake).
-    Incline uses normalized amplitude in ``[0, 1]`` and fixed speed 0.15.
-    Shake uses normalized amplitude and speed in ``[0, 1]``.
-    """
-
+    """Decode a normalized ``[kind, amplitude, speed]`` probe vector."""
     values = np.asarray(action, dtype=np.float64).reshape(-1)
     if values.shape != (3,) or not np.all(np.isfinite(values)):
         raise ValueError("probe action must contain three finite values")
     if np.any(values < 0.0) or np.any(values > 1.0):
         raise ValueError("probe action values must be in [0, 1]")
-    kind = "shake" if values[0] >= 0.5 else "incline"
-    if kind == "incline":
-        amplitude = float(values[1] * PROBE_MAX_INCLINE_DEGREES)
-        speed = PROBE_INCLINE_SPEED_FACTOR
-    else:
-        amplitude = float(
-            PROBE_MIN_SHAKE_DISTANCE_M
-            + values[1]
-            * (PROBE_MAX_SHAKE_DISTANCE_M - PROBE_MIN_SHAKE_DISTANCE_M)
-        )
-        speed = float(
-            PROBE_MIN_SHAKE_SPEED_FACTOR
-            + values[2]
-            * (PROBE_MAX_SHAKE_SPEED_FACTOR - PROBE_MIN_SHAKE_SPEED_FACTOR)
-        )
-    return ProbeAction(kind=kind, amplitude=amplitude, speed_factor=speed)
+    if values[0] < 0.5:
+        return ProbeAction("incline", float(values[1] * PROBE_MAX_INCLINE_DEGREES), PROBE_INCLINE_SPEED_FACTOR)
+    return ProbeAction(
+        "shake",
+        float(PROBE_MIN_SHAKE_DISTANCE_M + values[1] * (PROBE_MAX_SHAKE_DISTANCE_M - PROBE_MIN_SHAKE_DISTANCE_M)),
+        float(PROBE_MIN_SHAKE_SPEED_FACTOR + values[2] * (PROBE_MAX_SHAKE_SPEED_FACTOR - PROBE_MIN_SHAKE_SPEED_FACTOR)),
+    )
 
 
 def decode_powder_action(
     action: Sequence[float] | np.ndarray,
 ) -> DecodedPowderAction:
-    """Map four normalized SAC outputs to physical parameters.
+    """Map three normalized SAC outputs to physical parameters.
 
-    The input order is ``[shake_amplitude, shake_speed, shake_incline,
-    roll_amplitude]``. Shake displacement is negative along the spoon's X
+    The input order is ``[shake_amplitude, shake_speed, shake_incline]``. Shake displacement is negative along the spoon's X
     axis; ``shake_distance_m`` stores its positive magnitude. Incline maps
-    from level (0 degrees) to 30 degrees tip-down (+30 degrees), preventing
-    upward-inclined Shake actions.
+    from level (0 degrees) to 20 degrees tip-down (+20 degrees), preventing
+    upward-inclined Shake actions. Roll is a fixed environment stage.
     """
     values = np.asarray(action, dtype=np.float64)
-    if values.shape != (4,):
+    if values.shape != (3,):
         raise ValueError(
-            "continuous powder action must have shape (4,), "
+            "continuous powder action must have shape (3,), "
             f"received {values.shape}"
         )
     if not np.all(np.isfinite(values)):
@@ -113,7 +94,7 @@ def decode_powder_action(
     if np.any(values < 0.0) or np.any(values > 1.0):
         raise ValueError("continuous powder action values must be in [0, 1]")
 
-    shake_amplitude, shake_speed, shake_incline, roll_amplitude = values
+    shake_amplitude, shake_speed, shake_incline = values
     return DecodedPowderAction(
         shake_distance_m=float(
             SHAKE_MIN_DISTANCE_M
@@ -131,8 +112,5 @@ def decode_powder_action(
             SHAKE_LEVEL_INCLINE_DEGREES
             + shake_incline
             * SHAKE_MAX_DOWNWARD_INCLINE_DEGREES
-        ),
-        roll_amplitude_degrees=float(
-            roll_amplitude * ROLL_MAX_AMPLITUDE_DEGREES
         ),
     )
