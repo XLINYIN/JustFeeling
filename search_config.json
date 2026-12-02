@@ -1,0 +1,396 @@
+{
+  "protocol_notes": {
+    "solver": "PhysX discrete rigid bodies; PBD is not used",
+    "particle_sizes_are_separate_runs": true,
+    "apparatus_scales_with_particle_diameter": true,
+    "shape_mixture_basis": "fraction of rigid grains, not collider-sphere count",
+    "restitution_is_fixed": 0.0,
+    "physics_frequency_hz": 1000
+  },
+  "parameter_classification": {
+    "continuous_search": {
+      "description": "连续搜索参数；每个候选点只改变以下六项。动摩擦系数由静摩擦系数和比例派生。",
+      "parameters": [
+        "static_friction",
+        "dynamic_static_ratio",
+        "linear_damping",
+        "angular_damping",
+        "cohesion_bond_number",
+        "rolling_resistance_coefficient"
+      ],
+      "ranges_source": "search.parameter_ranges_by_size_preset"
+    },
+    "discrete_search": {
+      "description": "离散搜索参数；保持形状类型不变，扩展球形颗粒与三球三聚体的比例锚点。",
+      "shape_type": "sphere_trimer_mix",
+      "trimer_fraction_source": "search.shape_trimer_fractions"
+    },
+    "fixed": {
+      "description": "固定协议参数；不进入搜索空间。",
+      "shape_type": "sphere_trimer_mix",
+      "shape_geometry": {
+        "lobe_radius_scale": 0.85,
+        "lobe_center_separation_scale": 0.8
+      },
+      "particle_density_kg_m3": 2000.0,
+      "particle_count": 2000,
+      "initial_layout": {
+        "spacing_scale": 3.2,
+        "initial_jitter_radius_fraction": 0.04,
+        "initialize_triangle_trimers_horizontal": false
+      },
+      "apparatus_geometry": {
+        "scaling_mode": "particle_diameter",
+        "funnel_cone_included_angle_deg": 60.0,
+        "funnel_outlet_diameter_particle_diameters": 8.0,
+        "funnel_outlet_height_particle_diameters": 35.0,
+        "funnel_height_particle_diameters": 40.0,
+        "measurement_plate_diameter_particle_diameters": 25.0
+      },
+      "simulation_numerics": {
+        "dt_s": 0.001,
+        "position_iterations": 12,
+        "velocity_iterations": 3,
+        "dem_force_update_interval_s": 0.005,
+        "cohesion_cutoff_diameters": 1.35,
+        "cohesion_maximum_equivalent_contacts": 8.0,
+        "minimum_measurement_time_after_gate_s": 2.0
+      },
+      "numerical_mass_scale_by_size_preset": {
+        "d0p3mm": 50.0,
+        "d0p6mm": 5.0,
+        "d1p0mm": 1.0
+      }
+    }
+  },
+  "particle_generation": {
+    "schema_version": "adaptive-true-powder-aor-particle-generation-v1",
+    "selection_key": "size_preset",
+    "supported_size_presets": [
+      "d0p3mm",
+      "d0p6mm",
+      "d1p0mm"
+    ],
+    "supported_shapes": [
+      "sphere",
+      "triangle_trimer",
+      "sphere_trimer_mix",
+      "dumbbell"
+    ],
+    "supported_trimer_fractions": [
+      0.03,
+      0.12,
+      0.21,
+      0.3
+    ],
+    "defaults_source": "particle",
+    "size_overrides_source": "particle_size_presets"
+  },
+  "particle": {
+    "size_preset": "d0p6mm",
+    "nominal_radius_m": 0.0003,
+    "density_kg_m3": 2000.0,
+    "particle_count": 2000,
+    "shape": "sphere_trimer_mix",
+    "trimer_fraction": 0.12,
+    "lobe_radius_scale": 0.85,
+    "lobe_center_separation_scale": 0.8,
+    "spacing_scale": 3.2,
+    "initial_jitter_radius_fraction": 0.04,
+    "initialize_triangle_trimers_horizontal": false,
+    "color": [
+      0.18,
+      0.33,
+      0.59
+    ]
+  },
+  "particle_size_presets": {
+    "d0p3mm": {
+      "nominal_diameter_m": 0.0003,
+      "nominal_radius_m": 0.00015,
+      "density_kg_m3": 2000.0,
+      "particle_count": 4500,
+      "shape": "sphere_trimer_mix",
+      "trimer_fraction": 0.12,
+      "lobe_radius_scale": 0.85,
+      "lobe_center_separation_scale": 0.8,
+      "spacing_scale": 3.2,
+      "initial_jitter_radius_fraction": 0.04,
+      "initialize_triangle_trimers_horizontal": false,
+      "color": [
+        0.18,
+        0.33,
+        0.59
+      ],
+      "restitution": 0.0
+    },
+    "d0p6mm": {
+      "nominal_diameter_m": 0.0006,
+      "nominal_radius_m": 0.0003,
+      "density_kg_m3": 2000.0,
+      "particle_count": 2000,
+      "shape": "sphere_trimer_mix",
+      "trimer_fraction": 0.12,
+      "lobe_radius_scale": 0.85,
+      "lobe_center_separation_scale": 0.8,
+      "spacing_scale": 3.2,
+      "initial_jitter_radius_fraction": 0.04,
+      "initialize_triangle_trimers_horizontal": false,
+      "color": [
+        0.18,
+        0.33,
+        0.59
+      ],
+      "restitution": 0.0
+    },
+    "d1p0mm": {
+      "nominal_diameter_m": 0.001,
+      "nominal_radius_m": 0.0005,
+      "density_kg_m3": 2000.0,
+      "particle_count": 4500,
+      "shape": "sphere_trimer_mix",
+      "trimer_fraction": 0.12,
+      "lobe_radius_scale": 0.85,
+      "lobe_center_separation_scale": 0.8,
+      "spacing_scale": 3.2,
+      "initial_jitter_radius_fraction": 0.04,
+      "initialize_triangle_trimers_horizontal": false,
+      "color": [
+        0.18,
+        0.33,
+        0.59
+      ],
+      "restitution": 0.0
+    }
+  },
+  "profiles": {
+    "free": {
+      "static_friction": 0.45,
+      "dynamic_static_ratio": 0.67,
+      "linear_damping": 0.02,
+      "angular_damping": 0.25,
+      "cohesion_bond_number": 0.0,
+      "rolling_resistance_coefficient": 0.02
+    },
+    "medium": {
+      "static_friction": 0.8,
+      "dynamic_static_ratio": 0.7,
+      "linear_damping": 0.04,
+      "angular_damping": 1.5,
+      "cohesion_bond_number": 0.2,
+      "rolling_resistance_coefficient": 0.08
+    },
+    "slow": {
+      "static_friction": 1.2,
+      "dynamic_static_ratio": 0.71,
+      "linear_damping": 0.08,
+      "angular_damping": 4.0,
+      "cohesion_bond_number": 0.6,
+      "rolling_resistance_coefficient": 0.15
+    },
+    "very_slow": {
+      "static_friction": 1.8,
+      "dynamic_static_ratio": 0.83,
+      "linear_damping": 0.12,
+      "angular_damping": 8.0,
+      "cohesion_bond_number": 1.2,
+      "rolling_resistance_coefficient": 0.25
+    }
+  },
+  "search": {
+    "sampling": "latin_hypercube",
+    "samples_per_size_shape_condition": 1000,
+    "size_presets": [
+      "d0p3mm",
+      "d0p6mm",
+      "d1p0mm"
+    ],
+    "shape_trimer_fractions": [
+      0.03,
+      0.12,
+      0.21,
+      0.3
+    ],
+    "perturbations_per_parameter_set": 4,
+    "maximum_relative_perturbation": 0.1,
+    "seed": 20260830,
+    "parameter_ranges_by_size_preset": {
+      "d0p3mm": {
+        "cohesion_bond_number": [
+          0.0,
+          2.2
+        ],
+        "rolling_resistance_coefficient": [
+          0.0,
+          0.35
+        ],
+        "static_friction": [
+          0.3,
+          2.2
+        ],
+        "dynamic_static_ratio": [
+          0.55,
+          0.95
+        ],
+        "angular_damping": [
+          0.0,
+          12.0
+        ],
+        "linear_damping": [
+          0.0,
+          0.24
+        ]
+      },
+      "d0p6mm": {
+        "cohesion_bond_number": [
+          0.0,
+          3.0
+        ],
+        "rolling_resistance_coefficient": [
+          0.0,
+          0.5
+        ],
+        "static_friction": [
+          0.3,
+          2.5
+        ],
+        "dynamic_static_ratio": [
+          0.5,
+          0.98
+        ],
+        "angular_damping": [
+          0.0,
+          12.0
+        ],
+        "linear_damping": [
+          0.0,
+          0.24
+        ]
+      },
+      "d1p0mm": {
+        "cohesion_bond_number": [
+          0.0,
+          1.5
+        ],
+        "rolling_resistance_coefficient": [
+          0.0,
+          0.3
+        ],
+        "static_friction": [
+          0.3,
+          1.8
+        ],
+        "dynamic_static_ratio": [
+          0.55,
+          0.9
+        ],
+        "angular_damping": [
+          0.0,
+          8.0
+        ],
+        "linear_damping": [
+          0.0,
+          0.15
+        ]
+      }
+    }
+  },
+  "simulation": {
+    "dt_s": 0.001,
+    "position_iterations": 12,
+    "velocity_iterations": 3,
+    "numerical_particle_mass_scale": 1.0,
+    "numerical_particle_mass_scale_by_size_preset": {
+      "d0p3mm": 50.0,
+      "d0p6mm": 5.0,
+      "d1p0mm": 1.0
+    },
+    "maximum_depenetration_distance_per_step_diameters": 0.25,
+    "dem_force_update_interval_s": 0.005,
+    "dem_force_update_steps": 5,
+    "cohesion_cutoff_diameters": 1.35,
+    "cohesion_maximum_equivalent_contacts": 8.0,
+    "pre_release_hold_s": 1.0,
+    "pre_release_gravity_ramp_s": 0.0,
+    "post_release_maximum_s": 15.0,
+    "settle_check_interval_s": 0.2,
+    "settle_required_checks": 3,
+    "minimum_measurement_time_after_gate_s": 2.0,
+    "stationary_required_fraction": 0.9,
+    "stationary_effective_speed_diameters_per_s": 0.6
+  },
+  "apparatus": {
+    "scaling_mode": "particle_diameter",
+    "measurement_plate_top_z_m": 0.0,
+    "measurement_plate_diameter_particle_diameters": 25.0,
+    "measurement_plate_thickness_particle_diameters": 1.0,
+    "catch_plate_top_z_m": -0.05,
+    "catch_plate_half_extent_m": 0.03,
+    "catch_plate_thickness_m": 0.001,
+    "funnel_outlet_height_particle_diameters": 35.0,
+    "funnel_outlet_height_m_by_size_preset": {
+      "d0p3mm": 0.0105,
+      "d0p6mm": 0.021,
+      "d1p0mm": 0.035
+    },
+    "funnel_height_particle_diameters": 40.0,
+    "funnel_cone_included_angle_deg": 60.0,
+    "funnel_outlet_diameter_particle_diameters": 8.0,
+    "funnel_wall_segments": 64,
+    "funnel_wall_thickness_particle_diameters": 1.0,
+    "gate_thickness_particle_diameters": 2.0,
+    "gate_overlap_above_outlet_particle_diameters": 1.0,
+    "release_detection_distance_particle_diameters": 1.5
+  },
+  "measurement": {
+    "connectivity_link_diameters": 1.55,
+    "plate_support_tolerance_diameters": 0.55,
+    "minimum_main_component_particles": 150,
+    "radial_bins": 14,
+    "minimum_particles_per_bin": 5,
+    "surface_quantile": 0.95,
+    "base_radius_quantile": 0.98,
+    "fit_height_fraction": [
+      0.2,
+      0.8
+    ],
+    "minimum_released_fraction": 0.75,
+    "edge_annulus_inner_radius_fraction": 0.85,
+    "edge_azimuth_bins": 24,
+    "minimum_edge_coverage_fraction": 0.75,
+    "minimum_outlet_clearance_diameters": 1.0,
+    "maximum_pre_release_leaked_fraction": 0.002,
+    "maximum_pre_release_escaped_fraction": 0.005,
+    "minimum_fit_r_squared": 0.6
+  },
+  "visualization": {
+    "camera_eye_plate_diameters": [
+      2.2,
+      -2.2,
+      1.5
+    ],
+    "camera_target_plate_diameters": [
+      0.0,
+      0.0,
+      0.25
+    ]
+  },
+  "paired_search": {
+    "protocol": "paired-plate4-d0p6mm-20k-ms5-v1",
+    "original_plan": "reference/original_plan.jsonl",
+    "expected_candidates": 20000,
+    "size_preset": "d0p6mm",
+    "fixed_contact_static_friction": {
+      "measurement_plate": 4.0,
+      "funnel_gate_catch": 0.1
+    },
+    "dynamic_ratio_policy": "shared_with_particle_pair",
+    "rolling_inertia_mode": "legacy_sphere",
+    "processes_per_gpu": 4,
+    "minimum_released_fraction": 0.75,
+    "output_directory": "outputs/paired20k",
+    "note": "One-to-one replay of the completed Original 0.3 mm Plate4 forward plan; per-size mass scaling.",
+    "particle_count": 2000,
+    "execution_partition": "Each side covers all 20000 candidates independently: forward 1..20000; reverse 20000..1. Cross-side duplicate evaluations allowed."
+  }
+}

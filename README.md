@@ -1,28 +1,7 @@
-# AoR8 weighing agent
+# Plate4 0.6 mm · 配对全测
 
-This branch contains the 0.6 mm powder weighing agent with an 8-dimensional AoR observation.
+输入是 Original 已测的 20,000 条 0.3 mm 正向计划，沿用行序、种子、粉末六参数、三聚体比例与装置摩擦。每条新记录的 paired_0p3mm_key 对应历史实测记录。颗粒数固定 2,000，粒径改为 0.6 mm，盘径 15 mm，出口高 21 mm。数值质量倍率沿用相应粒径预设（0.3 mm 为 50，0.6 mm 为 5）。
 
-- Observation: current and target mass ratios, previous mass change, normalized AoR, and the previous four action values.
-- Action: shake 2-15 mm, speed 0.10-0.25 m/s, downward incline 0-30 degrees, roll 0-15 degrees.
-- Training configuration: configs/aor_observation.json.
-- Runtime code: environment/ and weighing/.
+在四张 GPU 可见的采集服务器进入本目录，前台执行 `bash run_4gpu.sh`。每卡四个 Isaac 进程；单次正向遍历覆盖全部候选，无需再启动反向任务。续跑仍用同一命令及 16 个分片。Ctrl+C 可在前台请求停止。
 
-The branch includes the available weighing policy checkpoint under
-`checkpoints/`. Perception implementations, endpoint records and collection
-code, perception checkpoints, logs, and deployment code are external inputs.
-See `PERFORMANCE.md` and `RELEASE_SCOPE.md`.
-
----
-
-# 中文翻译
-
-## AoR8 称量智能体
-
-本分支包含 0.6 mm 粒子的称量智能体，使用 8 维 AoR observation。
-
-- Observation：当前质量比例、目标质量比例、上一次质量变化、归一化 AoR，以及前四个动作值。
-- 动作：Shake 2–15 mm，速度 0.10–0.25 m/s，下倾角 0–30°，Roll 0–15°。
-- 训练配置：configs/aor_observation.json。
-- 运行时代码：environment/ 和 weighing/。
-
-本分支在 checkpoints/ 下包含可用的称量策略 checkpoint。感知实现、endpoint 记录和采集代码、感知 checkpoint、日志和 deployment 代码属于外部输入。详见 PERFORMANCE.md 和 RELEASE_SCOPE.md。
+进度及原先的严格入库计数用 `python status.py`。全角度范围和每 5° 分档用 `python coverage_report.py`。报告区分有斜率拟合的读数、通过基础质量检查的记录，以及两种粒径同时通过的配对记录。`--min-r2 0.98` 可在分析时追加门槛，采集时保留全部候选的原始结果。验证数据位于独立的 verification/smoke/forward 目录。

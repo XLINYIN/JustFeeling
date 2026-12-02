@@ -1,13 +1,9 @@
-"""Discrete rigid-body representative grains for true-powder weighing.
+"""Discrete rigid-body representative grains for the angle-of-repose rig.
 
 This module deliberately does not use PhysX PBD particles.  Every numerical
 grain owns one independent rigid body.  The current search mixes true spheres
 with volume-equivalent triangular three-sphere clumps.  The older overlapping
 two-sphere clump remains available only for reproducing earlier checks.
-
-The implementation is derived from ``Adaptive_True_Powder_AoR``.  This copy
-adds spoon-shaped block generation plus tensor-based reset and density updates
-needed by an episodic reinforcement-learning environment.
 """
 
 from __future__ import annotations
@@ -126,93 +122,6 @@ def make_initial_grain_poses(
     return positions, orientations, (nx, ny, nz)
 
 
-def make_spoon_block_grain_poses(
-    *,
-    count: int,
-    center_xy: tuple[float, float],
-    bottom_z: float,
-    planform_size: tuple[float, float],
-    nominal_radius: float,
-    envelope_radius_scale: float,
-    spacing_scale: float,
-    seed: int,
-    jitter_radius_fraction: float = 0.04,
-) -> tuple[np.ndarray, np.ndarray, tuple[int, int, int]]:
-    """Pack a deterministic rectangular charge immediately above the spoon.
-
-    The X/Y extent is fixed by the selected spoon while the number of Z layers
-    is derived from ``count``.  Spacing is checked against the largest possible
-    trimer envelope, so random orientations cannot overlap at reset.
-    """
-
-    count = int(count)
-    if count < 1:
-        raise ValueError("count must be positive")
-    radius = _finite_positive(nominal_radius, "nominal_radius")
-    envelope_scale = _finite_positive(
-        envelope_radius_scale, "envelope_radius_scale"
-    )
-    spacing_scale = _finite_positive(spacing_scale, "spacing_scale")
-    jitter_fraction = _finite_nonnegative(
-        jitter_radius_fraction, "jitter_radius_fraction"
-    )
-    center = np.asarray(center_xy, dtype=np.float64)
-    size = np.asarray(planform_size, dtype=np.float64)
-    if center.shape != (2,) or not np.isfinite(center).all():
-        raise ValueError("center_xy must contain two finite values")
-    if size.shape != (2,) or not np.isfinite(size).all() or np.any(size <= 0.0):
-        raise ValueError("planform_size must contain two positive finite values")
-    if not math.isfinite(float(bottom_z)):
-        raise ValueError("bottom_z must be finite")
-
-    envelope = envelope_scale * radius
-    jitter = jitter_fraction * radius
-    spacing = spacing_scale * radius
-    if spacing <= 2.0 * (envelope + jitter):
-        raise ValueError(
-            "spacing_scale is too small for the grain envelope and jitter"
-        )
-    usable = size - 2.0 * (envelope + jitter)
-    if np.any(usable < 0.0):
-        raise ValueError("planform_size is smaller than one grain envelope")
-    nx, ny = (np.floor(usable / spacing).astype(int) + 1).tolist()
-    layer_capacity = int(nx * ny)
-    nz = int(math.ceil(count / layer_capacity))
-    x_axis = (
-        np.arange(nx, dtype=np.float64) - 0.5 * (nx - 1)
-    ) * spacing + center[0]
-    y_axis = (
-        np.arange(ny, dtype=np.float64) - 0.5 * (ny - 1)
-    ) * spacing + center[1]
-    z_axis = (
-        float(bottom_z)
-        + envelope
-        + jitter
-        + np.arange(nz, dtype=np.float64) * spacing
-    )
-    candidates = np.asarray(
-        [(x, y, z) for z in z_axis for y in y_axis for x in x_axis],
-        dtype=np.float64,
-    )
-    # Preserve a centered partial upper layer rather than filling from one edge.
-    order = np.lexsort(
-        (
-            np.arctan2(candidates[:, 1] - center[1], candidates[:, 0] - center[0]),
-            (candidates[:, 0] - center[0]) ** 2
-            + (candidates[:, 1] - center[1]) ** 2,
-            candidates[:, 2],
-        )
-    )
-    positions = candidates[order[:count]]
-    rng = np.random.default_rng(int(seed))
-    if jitter > 0.0:
-        positions += rng.uniform(-jitter, jitter, size=positions.shape)
-    orientations = np.asarray(
-        [_random_quaternion_xyzw(rng) for _ in range(count)], dtype=np.float64
-    )
-    return positions, orientations, (int(nx), int(ny), int(nz))
-
-
 def make_funnel_grain_poses(
     *,
     count: int,
@@ -225,6 +134,7 @@ def make_funnel_grain_poses(
     spacing_scale: float,
     seed: int,
     jitter_radius_fraction: float = 0.04,
+    support_top_z: float | None = None,
 ) -> tuple[np.ndarray, np.ndarray, tuple[int, int, int]]:
     """Pack non-overlapping grain centers inside the conical hopper.
 
@@ -257,7 +167,10 @@ def make_funnel_grain_poses(
         )
 
     bottom = float(funnel_bottom_z)
-    z_min = bottom + envelope + jitter
+    support_top = bottom if support_top_z is None else float(support_top_z)
+    if not math.isfinite(support_top) or support_top < bottom:
+        raise ValueError("support_top_z must be finite and at or above funnel_bottom_z")
+    z_min = support_top + envelope + jitter
     z_max = bottom + height - envelope - jitter
     if z_min > z_max:
         raise ValueError("funnel is too short for the selected grain envelope")
@@ -335,17 +248,17 @@ class RigidPowderCloud:
     body_pattern: str
     count: int
     nominal_radius: float
+    physical_grain_mass_kg: float
     grain_mass_kg: float
-    density_kg_m3: float
     numerical_mass_scale: float
     shape: str
     grid_shape: tuple[int, int, int]
     collision_volume_ratio: float
     shape_counts: dict[str, int]
+    shape_labels: np.ndarray
     envelope_radii_m: np.ndarray
     _view: Any = None
     _indices: Any = None
-    _cpu_indices: Any = None
     _tensor_device: str | None = None
 
     def initialize_physics_view(self) -> None:
@@ -365,13 +278,6 @@ class RigidPowderCloud:
             np.arange(self.count, dtype=np.int32),
             dtype=wp.int32,
             device=self._tensor_device,
-        )
-        # PhysX model-property setters (including masses) require CPU tensors
-        # even when transforms, velocities and forces use a CUDA pipeline.
-        self._cpu_indices = wp.array(
-            np.arange(self.count, dtype=np.int32),
-            dtype=wp.int32,
-            device="cpu",
         )
         print(
             f"[RigidPowder] tensor view ready: count={self._view.count}, "
@@ -397,6 +303,45 @@ class RigidPowderCloud:
             raise RuntimeError("initialize_physics_view() must be called after sim.reset()")
         values = np.asarray(self._view.get_velocities().numpy(), dtype=np.float64)
         return values.reshape(self.count, 6).copy()
+
+    def runtime_mass_properties(self) -> tuple[np.ndarray, np.ndarray]:
+        """Read initialized masses and COM inertias in the body-prim frame.
+
+        PhysX tensors 110 returns column-major 3x3 inertia matrices. Read only;
+        do not overwrite the engine's shape-derived mass distribution.
+        """
+        if self._view is None:
+            raise RuntimeError("initialize_physics_view() must be called first")
+        masses = np.asarray(self._view.get_masses().numpy(), dtype=np.float64)
+        flat = np.asarray(self._view.get_inertias().numpy(), dtype=np.float64)
+        return masses.reshape(self.count).copy(), flat.reshape(-1, 3, 3).transpose(0, 2, 1).copy()
+
+    def zero_velocities(self, mask: np.ndarray) -> int:
+        """Clear linear and angular velocity for the selected rigid grains."""
+
+        if self._view is None or self._tensor_device is None:
+            raise RuntimeError("powder physics view is not initialized")
+        selected = np.asarray(mask, dtype=bool)
+        if selected.shape != (self.count,):
+            raise ValueError(f"mask must have shape ({self.count},)")
+        if not np.any(selected):
+            return 0
+        indices_cpu = np.arange(self.count, dtype=np.int32)
+        velocity_values = np.asarray(self._view.get_velocities().numpy(), dtype=np.float32)
+        velocity_values = velocity_values.reshape(self.count, 6)
+        velocity_values[selected] = 0.0
+        velocities = wp.array(
+            velocity_values,
+            dtype=wp.float32,
+            device=self._tensor_device,
+        )
+        indices = wp.array(
+            indices_cpu,
+            dtype=wp.int32,
+            device=self._tensor_device,
+        )
+        self._view.set_velocities(velocities, indices)
+        return int(np.count_nonzero(selected))
 
     def make_wrench_tensors(
         self, forces_xyz: np.ndarray, torques_xyz: np.ndarray
@@ -424,49 +369,6 @@ class RigidPowderCloud:
             True,
         )
 
-    def set_poses_and_velocities(
-        self, poses_xyzw: np.ndarray, velocities: np.ndarray | None = None
-    ) -> None:
-        """Teleport every grain and clear its linear/angular velocity."""
-
-        if self._view is None or self._indices is None or self._tensor_device is None:
-            raise RuntimeError("powder physics view is not initialized")
-        poses = np.asarray(poses_xyzw, dtype=np.float32)
-        if poses.shape != (self.count, 7) or not np.isfinite(poses).all():
-            raise ValueError(f"poses_xyzw must have shape ({self.count}, 7)")
-        if velocities is None:
-            velocity_values = np.zeros((self.count, 6), dtype=np.float32)
-        else:
-            velocity_values = np.asarray(velocities, dtype=np.float32)
-        if velocity_values.shape != (self.count, 6) or not np.isfinite(
-            velocity_values
-        ).all():
-            raise ValueError(f"velocities must have shape ({self.count}, 6)")
-        pose_tensor = wp.array(
-            poses, dtype=wp.transformf, device=self._tensor_device
-        ).view(wp.float32)
-        velocity_tensor = wp.array(
-            velocity_values, dtype=wp.float32, device=self._tensor_device
-        )
-        self._view.set_transforms(pose_tensor, self._indices)
-        self._view.set_velocities(velocity_tensor, self._indices)
-
-    def set_density(self, density_kg_m3: float) -> None:
-        """Update the live rigid-body masses for episode-level randomization."""
-
-        if self._view is None or self._cpu_indices is None:
-            raise RuntimeError("powder physics view is not initialized")
-        density = _finite_positive(density_kg_m3, "density_kg_m3")
-        mass = nominal_sphere_mass_kg(self.nominal_radius, density) * self.numerical_mass_scale
-        masses = wp.array(
-            np.full(self.count, mass, dtype=np.float32),
-            dtype=wp.float32,
-            device="cpu",
-        )
-        self._view.set_masses(masses, self._cpu_indices)
-        self.density_kg_m3 = density
-        self.grain_mass_kg = mass
-
 
 def create_rigid_powder(
     stage,
@@ -475,12 +377,14 @@ def create_rigid_powder(
     orientations_xyzw: np.ndarray,
     nominal_radius: float,
     density: float,
-    numerical_mass_scale: float = 1.0,
     static_friction: float,
     dynamic_friction: float,
     restitution: float,
     linear_damping: float,
     angular_damping: float,
+    maximum_depenetration_velocity: float,
+    numerical_mass_scale: float = 1.0,
+    initialize_triangle_trimers_horizontal: bool = False,
     shape: str = "dumbbell",
     trimer_fraction: float = 0.0,
     shape_seed: int = 0,
@@ -504,9 +408,14 @@ def create_rigid_powder(
 
     radius = _finite_positive(nominal_radius, "nominal_radius")
     density = _finite_positive(density, "density")
-    numerical_mass_scale = _finite_positive(numerical_mass_scale, "numerical_mass_scale")
     linear_damping = _finite_nonnegative(linear_damping, "linear_damping")
     angular_damping = _finite_nonnegative(angular_damping, "angular_damping")
+    maximum_depenetration_velocity = _finite_positive(
+        maximum_depenetration_velocity, "maximum_depenetration_velocity"
+    )
+    numerical_mass_scale = _finite_positive(
+        numerical_mass_scale, "numerical_mass_scale"
+    )
     lobe_radius_scale = _finite_positive(lobe_radius_scale, "lobe_radius_scale")
     separation_scale = _finite_nonnegative(
         lobe_center_separation_scale, "lobe_center_separation_scale"
@@ -558,8 +467,23 @@ def create_rigid_powder(
         "triangle_trimer": int(np.count_nonzero(shape_labels == "triangle_trimer")),
         "dumbbell": int(np.count_nonzero(shape_labels == "dumbbell")),
     }
+    if bool(initialize_triangle_trimers_horizontal) and np.any(
+        shape_labels == "triangle_trimer"
+    ):
+        # A poured planar clump first settles approximately flat in the hopper.
+        # Random yaw preserves azimuthal isotropy without introducing a violent
+        # population of edge-standing clumps at the first simulation step.
+        trimers = shape_labels == "triangle_trimer"
+        yaw_rng = np.random.default_rng(int(shape_seed) + 2_000_003)
+        yaw = yaw_rng.uniform(-math.pi, math.pi, size=int(np.count_nonzero(trimers)))
+        orientations = orientations.copy()
+        orientations[trimers, 0] = 0.0
+        orientations[trimers, 1] = 0.0
+        orientations[trimers, 2] = np.sin(0.5 * yaw)
+        orientations[trimers, 3] = np.cos(0.5 * yaw)
 
-    grain_mass = nominal_sphere_mass_kg(radius, density) * numerical_mass_scale
+    physical_grain_mass = nominal_sphere_mass_kg(radius, density)
+    grain_mass = physical_grain_mass * numerical_mass_scale
     lobe_radius = radius * lobe_radius_scale
     half_separation = 0.5 * radius * separation_scale
     if shape == "dumbbell":
@@ -585,7 +509,7 @@ def create_rigid_powder(
         trimer_center_radius + trimer_lobe_radius
     )
     envelope_radii[shape_labels == "dumbbell"] = lobe_radius + half_separation
-    for index, (position, quaternion) in enumerate(zip(positions, orientations, strict=True)):
+    for index, (position, quaternion) in enumerate(zip(positions, orientations)):
         body_path = root.AppendChild(f"Grain_{index:05d}")
         grain_shape = str(shape_labels[index])
         if grain_shape == "sphere":
@@ -646,7 +570,9 @@ def create_rigid_powder(
         physx_body.CreateLinearDampingAttr().Set(linear_damping)
         physx_body.CreateAngularDampingAttr().Set(angular_damping)
         physx_body.CreateEnableCCDAttr().Set(True)
-        physx_body.CreateMaxDepenetrationVelocityAttr().Set(0.5)
+        physx_body.CreateMaxDepenetrationVelocityAttr().Set(
+            maximum_depenetration_velocity
+        )
 
         for collider_prim in collider_prims:
             UsdPhysics.CollisionAPI.Apply(collider_prim).CreateCollisionEnabledAttr().Set(True)
@@ -665,8 +591,9 @@ def create_rigid_powder(
         f"(sphere={shape_counts['sphere']}, trimer={shape_counts['triangle_trimer']}, "
         f"dumbbell={shape_counts['dumbbell']}); "
         f"nominal_radius={1000.0 * radius:.3f}mm, "
-        f"mass/grain={1.0e6 * grain_mass:.6f}mg, "
-        f"total_mass={1000.0 * count * grain_mass:.3f}g, "
+        f"physical_mass/grain={1.0e6 * physical_grain_mass:.6f}mg, "
+        f"numerical_mass_scale={numerical_mass_scale:g}, "
+        f"physical_total_mass={1000.0 * count * physical_grain_mass:.3f}g, "
         f"collision_volume/nominal={collision_volume_ratio:.3f}, "
         f"mu_s={static_friction}, mu_d={dynamic_friction}, "
         f"linear_damping={linear_damping}, angular_damping={angular_damping}",
@@ -677,12 +604,13 @@ def create_rigid_powder(
         body_pattern=body_pattern,
         count=count,
         nominal_radius=radius,
+        physical_grain_mass_kg=physical_grain_mass,
         grain_mass_kg=grain_mass,
-        density_kg_m3=density,
         numerical_mass_scale=numerical_mass_scale,
         shape=shape,
         grid_shape=tuple(map(int, grid_shape)),
         collision_volume_ratio=float(collision_volume_ratio),
         shape_counts=shape_counts,
+        shape_labels=shape_labels.copy(),
         envelope_radii_m=envelope_radii,
     )
