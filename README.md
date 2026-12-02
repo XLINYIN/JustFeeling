@@ -15,4 +15,4 @@
 
 ## 真机称量结果
 
-[NaCl、SiO₂、SiC 的 20 mg 投放误差（每种 5 次）](results/hardware_20mg_nacl_sio2_sic.md)
+[NaCl、SiO₂、SiC、糖和 NaHCO₃ 的 20 mg 投放误差（共 25 次）](results/hardware_20mg_nacl_sio2_sic.md)
