@@ -11,16 +11,15 @@
 - [五动作感知模型与配套权重](https://github.com/XLINYIN/JustFeeling/tree/0p3mm-original/perception)
 - [Hybrid SAC 称量训练、完整检查点和真机 Actor](https://github.com/XLINYIN/JustFeeling/tree/0p3mm-original/weighing)
 
-## 保留的 0.6 mm 版本
+## 0.6 mm 大勺
 
-| 分支 | Observation | 动作范围 |
-| --- | --- | --- |
-| [aor8-shake2-15mm-incline0-30](https://github.com/XLINYIN/JustFeeling/tree/aor8-shake2-15mm-incline0-30) | AoR，8 维 | Shake 2–15 mm，Incline 0–30° |
-| [latent16-shake2-15mm-incline0-30](https://github.com/XLINYIN/JustFeeling/tree/latent16-shake2-15mm-incline0-30) | Latent16，24 维 | Shake 2–15 mm，Incline 0–30° |
-| [latent16-shake2-25mm-incline0-30](https://github.com/XLINYIN/JustFeeling/tree/latent16-shake2-25mm-incline0-30) | Latent16，24 维 | Shake 2–25 mm，Incline 0–30° |
+从安息角测量到称量训练依次使用以下四个分支。
 
-上述三个分支及其已有称量权重保持原样。其训练记录的汇总见 [0.6 mm 性能对比](PERFORMANCE_COMPARISON.md)；这些指标不适用于0.3 mm Original 版本。各分支的 `RELEASE_SCOPE.md` 说明其外部运行依赖。
+- [Plate4 安息角测定与 20,000 组配对计划](https://github.com/XLINYIN/JustFeeling/tree/0p6mm-large/aor)
+- [8 mm 六动作试探采集与粉末清单](https://github.com/XLINYIN/JustFeeling/tree/0p6mm-large/probes)
+- [六动作感知智能体训练与权重](https://github.com/XLINYIN/JustFeeling/tree/0p6mm-large/perception)
+- [连续 SAC 称量训练与批次 45 推理权重](https://github.com/XLINYIN/JustFeeling/tree/0p6mm-large/weighing)
 
 ## English
 
-The 0.3 mm Original release uses the November 18 checkpoint at 12,954 gradient updates. The four branches above provide AoR measurement, probe collection, perception and weighing. The three independent 0.6 mm releases above are preserved.
+The 0.3 mm Original release uses the November 18 checkpoint at 12,954 gradient updates. The 0.6 mm large-spoon release provides Plate4 AoR measurement, six-action probe collection, perception training, and continuous-action SAC weighing.
