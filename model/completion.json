@@ -1,0 +1,8 @@
+{
+  "status": "complete",
+  "time": "2026-11-23T19:09:38.160112+00:00",
+  "best_epoch": 135,
+  "last_epoch": 150,
+  "best_sha256": "fc1df8ea342e8cbe3820faf1b99fd0a3fde824c447a8246adc94b53a4fdc3e91",
+  "evaluation_sha256": "ff75fc60c617aa2b05799985a520fdd4b63522e2619bf776103960ae36dca0eb"
+}
