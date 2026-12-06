@@ -1,0 +1,243 @@
+{
+  "updated": "2026-12-06",
+  "aggregation": "one summary per method and material; no individual trials",
+  "reference_scales": {
+    "absolute_error_mg": 1.0,
+    "capacity_fraction": 0.01,
+    "lambda_action": 1.0
+  },
+  "rows": [
+    {
+      "variant": "JF-P",
+      "method": "JustFeeling-Precision",
+      "material": "NaCl",
+      "trials": 10,
+      "mae_mg": 1.23,
+      "sd_mg": 0.77610136795,
+      "capacity_mg": 74,
+      "mean_actions": 3.7,
+      "capacity_normalized_error": 0.016621621621621622,
+      "tcdps": 37.752342760708515
+    },
+    {
+      "variant": "JF-P",
+      "method": "JustFeeling-Precision",
+      "material": "NaHCO3",
+      "trials": 10,
+      "mae_mg": 1.12,
+      "sd_mg": 0.902835040919,
+      "capacity_mg": 102,
+      "mean_actions": 5.2,
+      "capacity_normalized_error": 0.010980392156862745,
+      "tcdps": 39.585810949728625
+    },
+    {
+      "variant": "JF-P",
+      "method": "JustFeeling-Precision",
+      "material": "SiO2",
+      "trials": 10,
+      "mae_mg": 1.04,
+      "sd_mg": 0.70584858307,
+      "capacity_mg": 70,
+      "mean_actions": 3.6,
+      "capacity_normalized_error": 0.014857142857142857,
+      "tcdps": 40.430298666993224
+    },
+    {
+      "variant": "JF-P",
+      "method": "JustFeeling-Precision",
+      "material": "Semolina",
+      "trials": 10,
+      "mae_mg": 1.45,
+      "sd_mg": 1.100757315064,
+      "capacity_mg": 107,
+      "mean_actions": 6,
+      "capacity_normalized_error": 0.013551401869158878,
+      "tcdps": 34.665431537064464
+    },
+    {
+      "variant": "JF-P",
+      "method": "JustFeeling-Precision",
+      "material": "Sugar",
+      "trials": 10,
+      "mae_mg": 1.18,
+      "sd_mg": 0.947276798688,
+      "capacity_mg": 46,
+      "mean_actions": 5.7,
+      "capacity_normalized_error": 0.025652173913043478,
+      "tcdps": 31.08909105656119
+    },
+    {
+      "variant": "JF-P",
+      "method": "JustFeeling-Precision",
+      "material": "SiC",
+      "trials": 10,
+      "mae_mg": 1.18,
+      "sd_mg": 0.626808494589,
+      "capacity_mg": 85,
+      "mean_actions": 3.3,
+      "capacity_normalized_error": 0.01388235294117647,
+      "tcdps": 40.70837529785709
+    },
+    {
+      "variant": "JF-P",
+      "method": "JustFeeling-Precision",
+      "material": "Calcite",
+      "trials": 10,
+      "mae_mg": 1.27,
+      "sd_mg": 0.892001494767,
+      "capacity_mg": 97,
+      "mean_actions": 4.2,
+      "capacity_normalized_error": 0.013092783505154639,
+      "tcdps": 38.68559540506186
+    },
+    {
+      "variant": "JF-P",
+      "method": "JustFeeling-Precision",
+      "material": "Graphite",
+      "trials": 10,
+      "mae_mg": 1.8,
+      "sd_mg": 1.489966442575,
+      "capacity_mg": 54,
+      "mean_actions": 5.8,
+      "capacity_normalized_error": 0.03333333333333333,
+      "tcdps": 25.925213985112176
+    },
+    {
+      "variant": "JF-P",
+      "method": "JustFeeling-Precision",
+      "material": "Iron powder",
+      "trials": 10,
+      "mae_mg": 0.91,
+      "sd_mg": 0.538413306753,
+      "capacity_mg": 138,
+      "mean_actions": 3.1,
+      "capacity_normalized_error": 0.006594202898550725,
+      "tcdps": 50.272647378552
+    },
+    {
+      "variant": "JF-E",
+      "method": "JustFeeling-Efficiency",
+      "material": "NaCl",
+      "trials": 10,
+      "mae_mg": 2.53,
+      "sd_mg": 1.079145752693,
+      "capacity_mg": 300,
+      "mean_actions": 2.1,
+      "capacity_normalized_error": 0.008433333333333333,
+      "tcdps": 40.75723451001516
+    },
+    {
+      "variant": "JF-E",
+      "method": "JustFeeling-Efficiency",
+      "material": "NaHCO3",
+      "trials": 10,
+      "mae_mg": 5.13,
+      "sd_mg": 3.105210674549,
+      "capacity_mg": 396,
+      "mean_actions": 3.5,
+      "capacity_normalized_error": 0.012954545454545455,
+      "tcdps": 27.030540033769956
+    },
+    {
+      "variant": "JF-E",
+      "method": "JustFeeling-Efficiency",
+      "material": "SiO2",
+      "trials": 10,
+      "mae_mg": 2.63,
+      "sd_mg": 1.082230207591,
+      "capacity_mg": 274,
+      "mean_actions": 1.9,
+      "capacity_normalized_error": 0.009598540145985402,
+      "tcdps": 40.12334579046898
+    },
+    {
+      "variant": "JF-E",
+      "method": "JustFeeling-Efficiency",
+      "material": "Semolina",
+      "trials": 10,
+      "mae_mg": 6.09,
+      "sd_mg": 2.42186796594,
+      "capacity_mg": 376,
+      "mean_actions": 3.7,
+      "capacity_normalized_error": 0.0161968085106383,
+      "tcdps": 23.9222380035611
+    },
+    {
+      "variant": "JF-E",
+      "method": "JustFeeling-Efficiency",
+      "material": "Sugar",
+      "trials": 10,
+      "mae_mg": 2.01,
+      "sd_mg": 1.120961888538,
+      "capacity_mg": 159,
+      "mean_actions": 3.3,
+      "capacity_normalized_error": 0.012641509433962262,
+      "tcdps": 36.551774286115204
+    },
+    {
+      "variant": "JF-E",
+      "method": "JustFeeling-Efficiency",
+      "material": "SiC",
+      "trials": 10,
+      "mae_mg": 2.16,
+      "sd_mg": 0.847479924377,
+      "capacity_mg": 344,
+      "mean_actions": 2.4,
+      "capacity_normalized_error": 0.006279069767441861,
+      "tcdps": 43.594438153688166
+    },
+    {
+      "variant": "JF-E",
+      "method": "JustFeeling-Efficiency",
+      "material": "Calcite",
+      "trials": 10,
+      "mae_mg": 3.31,
+      "sd_mg": 2.221836077562,
+      "capacity_mg": 332,
+      "mean_actions": 2.9,
+      "capacity_normalized_error": 0.009969879518072289,
+      "tcdps": 34.164833965433886
+    },
+    {
+      "variant": "JF-E",
+      "method": "JustFeeling-Efficiency",
+      "material": "Graphite",
+      "trials": 10,
+      "mae_mg": 4.05,
+      "sd_mg": 1.557954499407,
+      "capacity_mg": 197,
+      "mean_actions": 4.3,
+      "capacity_normalized_error": 0.020558375634517765,
+      "tcdps": 24.999864316286875
+    },
+    {
+      "variant": "JF-E",
+      "method": "JustFeeling-Efficiency",
+      "material": "Iron powder",
+      "trials": 10,
+      "mae_mg": 2.2,
+      "sd_mg": 1.099494833498,
+      "capacity_mg": 547,
+      "mean_actions": 2.6,
+      "capacity_normalized_error": 0.0040219378427787935,
+      "tcdps": 45.31292779132016
+    }
+  ],
+  "material_means": {
+    "JF-P": {
+      "mae_mg": 1.2422222222222223,
+      "capacity_mg": 85.88888888888889,
+      "capacity_normalized_error": 0.01650726723289386,
+      "mean_actions": 4.511111111111111,
+      "tcdps": 37.67942300418213
+    },
+    "JF-E": {
+      "mae_mg": 3.3455555555555554,
+      "capacity_mg": 325,
+      "capacity_normalized_error": 0.011183777737919495,
+      "mean_actions": 2.966666666666667,
+      "tcdps": 35.16191076118439
+    }
+  }
+}
