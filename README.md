@@ -20,4 +20,4 @@ python policy_inference/infer.py --input policy_inference/examples/reference.jso
 
 导出来源及文件哈希见 `policy_inference/models/source_checkpoint.json`。精确续训需要包含优化器、回放缓冲区及课程状态的完整训练检查点，由训练脚本在运行目录生成。本分支发布的批次 45 权重用于推理。
 
-[大勺真机称量样本与逐次误差](experiments/real_weighing_samples.md)
+[JF-E 九种材料最终真机结果与 TCDPS（每种材料 10 次，仅汇总）](results/real_world_summary.md)
